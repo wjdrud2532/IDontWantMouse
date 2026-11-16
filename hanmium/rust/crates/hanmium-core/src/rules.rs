@@ -95,10 +95,12 @@ pub struct Condition {
     pub name: Option<String>,
     pub value: Option<VarValue>,
     pub bundle_identifiers: Vec<String>,
+    /// device_if·device_unless 의 키보드들
+    pub identifiers: Vec<crate::devices::DeviceIdentifier>,
 }
 
-pub const SUPPORTED_CONDITIONS: [&str; 4] =
-    ["variable_if", "variable_unless", "frontmost_application_if", "frontmost_application_unless"];
+pub const SUPPORTED_CONDITIONS: [&str; 6] = ["variable_if", "variable_unless", "frontmost_application_if",
+    "frontmost_application_unless", "device_if", "device_unless"];
 
 #[derive(Clone, Debug, Default)]
 pub struct Manipulator {
@@ -234,6 +236,9 @@ impl Manipulator {
                     name: c.get("name").and_then(Value::as_str).map(String::from),
                     value: c.get("value").and_then(VarValue::from_json),
                     bundle_identifiers: strings(c.get("bundle_identifiers")),
+                    identifiers: c.get("identifiers").and_then(Value::as_array)
+                        .map(|a| a.iter().map(crate::devices::DeviceIdentifier::from_json).collect())
+                        .unwrap_or_default(),
                 });
             }
         }
@@ -276,6 +281,30 @@ impl Rule {
     }
 
     /// 조작 목록. JSON 이 틀린 조작은 None.
+    /// 이 규칙을 쓰는 키보드(모든 조작에 같은 device_if 를 단다). 비어 있으면 모든 키보드.
+    pub fn keyboards(&self) -> Vec<crate::devices::KeyboardId> {
+        let first = self.json.get("manipulators").and_then(Value::as_array).and_then(|a| a.first());
+        let cond = first.and_then(|m| m.get("conditions")).and_then(Value::as_array)
+            .and_then(|c| c.iter().find(|c| c.get("type").and_then(Value::as_str) == Some("device_if")));
+        cond.and_then(|c| c.get("identifiers")).and_then(Value::as_array)
+            .map(|a| a.iter().filter_map(crate::devices::KeyboardId::from_json).collect())
+            .unwrap_or_default()
+    }
+
+    pub fn set_keyboards(&mut self, ids: &[crate::devices::KeyboardId]) {
+        let Some(list) = self.json.get_mut("manipulators").and_then(Value::as_array_mut) else { return };
+        for m in list.iter_mut() {
+            let Some(o) = m.as_object_mut() else { continue };
+            let mut conds: Vec<Value> = o.get("conditions").and_then(Value::as_array).cloned().unwrap_or_default()
+                .into_iter().filter(|c| c.get("type").and_then(Value::as_str) != Some("device_if")).collect();
+            if !ids.is_empty() {
+                conds.push(serde_json::json!({
+                    "type": "device_if", "identifiers": ids.iter().map(|i| i.json()).collect::<Vec<_>>() }));
+            }
+            if conds.is_empty() { o.remove("conditions"); } else { o.insert("conditions".into(), Value::Array(conds)); }
+        }
+    }
+
     pub fn manipulators(&self) -> Vec<Option<Manipulator>> {
         self.json
             .get("manipulators")

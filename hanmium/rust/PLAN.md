@@ -22,6 +22,8 @@ rust/
 | `mousekeys` | mouse_key 포인터·휠 이동량 | 됨 |
 | `labels` | Vimium 방식 라벨 글자 | 됨 |
 | `scroll_names` | 웹 클래스·id 이름으로 스크롤 상자 알아보기 (맥판 marksScroller 이식) | 됨 |
+| `devices` | 키보드별 설정(그 키보드에서만 바꿀 키, 규칙 적용 안 함), 조건 `device_if`·`device_unless` (맥판 KeyboardDevices) | 됨, 맥판 시험 15개 옮김 |
+| `search` | 검색 모드 찾기: 완전 3·앞부분 2·포함 1 점수, 같으면 위·왼쪽 (맥판 ClickMode.score) | 됨 |
 | 모드 상태 기계 (라벨·검색·스크롤), WezTerm 배치, 설정 | | 할 일 (지금은 리눅스 백엔드 안에) |
 
 ### 리눅스 백엔드 — GNOME Wayland 에서 막히는 것과 푸는 방법
@@ -29,6 +31,7 @@ rust/
 |---|---|
 | 클릭 대상·스크롤 영역 | AT-SPI (`atspi` 크레이트). Wayland 에서는 화면 좌표를 주지 않으므로 창 기준 좌표 + 확장이 알려 주는 창 위치 |
 | 라벨·테두리 그리기 | GNOME 은 layer-shell 이 없어서 **GNOME Shell 확장**이 모든 창 위에 그린다 (데몬이 D-Bus 로 그릴 것을 보낸다) |
+| 검색 칸 | 확장의 St.Entry (셸의 입력기 연결을 그대로 써서 IBus 한글 입력이 된다). 친 글자는 Key 신호 `{"search": 글자}`, Tab·↑·↓·Return·Esc 만 칸이 쓰지 않고 데몬으로 |
 | 모드 중 키 입력 | 라벨: 확장이 키보드를 잡는다(pushModal). 스크롤: 키 포커스만 가져온다(KeyFocus) — pushModal 은 휠까지 잡아서 앱에 안 간다. 키는 확장의 Key 신호(순서 보장)로 데몬에 |
 | 단축키 | 확장의 키 바인딩 (또는 키 바꾸기 엔진의 `{"hanmium": …}`) |
 | 클릭·휠·포인터 | 확장의 Clutter 가상 입력 장치 (포털 승인 창 없음) |
@@ -83,10 +86,19 @@ rust/
     Chrome 두 영역 Tab·숫자, Shift+J·K 탭, Shift+H·L 뒤로·앞으로(스크롤·라벨), Ctrl+Tab 넘기기, 라벨→k, f→라벨, 다른 데 누르면 끝,
     Esc 포인터 제자리).
 
+- 2026-11-13: **코어를 맥판에 맞춤** — 맥판에 들어간 키보드별 설정을 코어로(`devices`, 엔진 `key_down_from`·`device_keys`,
+  조건 `device_if`·`device_unless`, 규칙 `keyboards`·`set_keyboards`). 맥판 시험 15개(§ → ₩, § + ⌃h → ⌃←, q → w 반복·뗌,
+  키보드 A 에서만 x → y 등)를 옮겨 맥·jkhan 통과.
+- 2026-11-13: **검색 모드.** 단축키 Alt+/ (설정 search), 라벨에서 / (찾은 대상 그대로). 맥판과 같다: 친 글자가 대상의 이름·설명에
+  있으면 테두리(고른 것은 굵게)와 상태 줄 "i/n 역할 이름", Tab·↓ 다음, Shift+Tab·↑ 이전, Return 누르기(Shift 오른쪽, Ctrl
+  Ctrl-클릭, Alt 두 번), Esc 닫기. 설명은 대상마다 동시에 묻는다. `live-test.sh` 24개 통과(검색 4개 추가: Alt+/ 열림,
+  alpha → Tab → Return 둘째 누름, 여러 낱말 → 링크 따라감, 라벨 / → 검색 → Esc, 일치 없음 Return 무시). 시험 세션에는 입력기가
+  없어 한글 입력은 실제 세션에서 아직 안 봄.
+
 ## 다음
-1. 라벨 모드 다듬기: 라벨·테두리 모양(맥판과 같게, 다른 영역은 점선), 여러 창·메뉴·팝업, VS Code·Slack(Electron) 확인, 큰 트리 속도
-2. 스크롤 모드 남은 것: 포커스된 영역에서 시작, 스크롤 안 되는 영역 겨냥 바꾸기(맥판 aim 확인), 다른 창의 영역, Firefox·Qt 단위 실측
-3. 검색 모드
-4. 키 바꾸기: evdev + uinput (사용자가 sudo 로 input 그룹 추가 한 번)
+1. 키 바꾸기: evdev + uinput (사용자가 sudo 로 input 그룹 추가 한 번). 코어 엔진·키보드별 설정(`devices`, 리눅스는 수정키도
+   엔진에서: `key_map(true)`)을 쓴다. 장치마다 evdev 를 따로 읽으므로 어느 키보드인지 바로 안다.
+2. 라벨 모드 다듬기: 라벨·테두리 모양(맥판과 같게, 다른 영역은 점선), 여러 창·메뉴·팝업, VS Code·Slack(Electron) 확인, 큰 트리 속도
+3. 스크롤 모드 남은 것: 포커스된 영역에서 시작, 스크롤 안 되는 영역 겨냥 바꾸기(맥판 aim 확인), 다른 창의 영역, Firefox·Qt 단위 실측
+4. 검색 모드: 실제 세션에서 IBus 한글 입력 확인
 5. 설정 창, 트레이, 자동 실행, 패키지
-6. 리눅스판 실제 키 시험(시험 세션에서 TestKey 로) 묶음

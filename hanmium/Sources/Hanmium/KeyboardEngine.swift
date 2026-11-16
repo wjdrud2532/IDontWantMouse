@@ -56,6 +56,8 @@ final class KeyboardEngine {
         var interrupted = false
         /// mandatory 로 쓴 수정키(내보내는 키에서 뺀다)
         var strip: CGEventFlags = []
+        /// 실제 키보드에서 누른 것(시험 도구·다른 앱이 보낸 키가 아님). 떼기를 놓쳤는지 확인할 수 있는 것만.
+        var hardware = true
     }
 
     private var active: [UInt16: Active] = [:]
@@ -76,10 +78,11 @@ final class KeyboardEngine {
 
     /// physical: 실제로 누른 키. 키보드별 바꾸기를 거친 키로 규칙을 맞추고, 누른 상태는 실제 키로 기억한다(뗄 때 같은 키로 온다).
     func keyDown(_ physical: UInt16, flags: CGEventFlags, isRepeat: Bool, time: Double,
-                 device: KeyEventSource? = nil) -> [Output] {
+                 device: KeyEventSource? = nil, hardware: Bool = true) -> [Output] {
         if isRepeat || active[physical] != nil { return repeatKey(physical) }
         interrupt()
         self.device = device
+        defer { active[physical]?.hardware = hardware }
         let code = device.flatMap { rules.deviceKeys[$0.identity]?[physical] } ?? physical
         for m in rules.manipulators {
             guard let strip = match(m, code: code, flags: flags) else { continue }
@@ -92,6 +95,18 @@ final class KeyboardEngine {
         }
         active[physical] = Active(passthrough: true)
         return [.pass]
+    }
+
+    /// 떼기를 놓친 키를 뗀 것으로 친다: 누르고 있다고 기억한 실제 키 중 지금 눌려 있지 않은 것(isDown 이 거짓). 블루투스
+    /// 키보드가 키를 누른 채 연결이 끊겼다 다시 붙으면 떼기가 오지 않아, ₩ 레이어가 켜진 채 h j k l 이 계속 화살표가 됐다
+    /// (2026-11-16, 한글 모음이 빠짐). 다른 키를 누를 때마다 부른다. 혼자 누르기(to_if_alone)는 내보내지 않는다.
+    func releaseStale(except code: UInt16, isDown: (UInt16) -> Bool, time: Double) -> [Output] {
+        var out: [Output] = []
+        for (key, a) in active where key != code && a.hardware && !isDown(key) {
+            active[key]?.interrupted = true
+            out += keyUp(key, flags: lastFlags, time: time).filter { $0 != .pass }
+        }
+        return out
     }
 
     func keyUp(_ code: UInt16, flags: CGEventFlags, time: Double) -> [Output] {

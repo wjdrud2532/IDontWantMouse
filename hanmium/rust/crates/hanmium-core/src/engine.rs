@@ -9,6 +9,7 @@
 //! 수정키를 누르고 떼는 것은 [`Engine::modifiers_changed`] 로 알린다(맥의 flagsChanged). 수정키 자체를 바꾸는 규칙
 //! (from 이 left_shift 인 것)은 아직 맞추지 않는다.
 
+use crate::devices::{KeyboardId, KeySource};
 use crate::keys::{Key, Mods};
 use crate::rules::{Manipulator, MouseKey, ToEvent, VarValue, ALONE_TIMEOUT_KEY};
 use regex::Regex;
@@ -33,6 +34,8 @@ pub struct Rules {
     pub simple: HashMap<Key, Key>,
     /// 초. 조작에 basic.to_if_alone_timeout_milliseconds 가 있으면 그것.
     pub alone_timeout: f64,
+    /// 키보드별 단순 바꾸기: 규칙보다 먼저 바꾼다(Karabiner 와 같은 순서). [`crate::devices::DeviceSettings::key_map`]
+    pub device_keys: HashMap<KeyboardId, HashMap<Key, Key>>,
 }
 
 #[derive(Default)]
@@ -63,6 +66,8 @@ pub struct Engine {
     next_motion: u32,
     last_mods: Mods,
     regex_cache: HashMap<String, Option<Regex>>,
+    /// 지금 맞춰 보는 키를 누른 키보드(모르면 None: device_if 는 안 맞고 device_unless 는 맞는다)
+    device: Option<KeySource>,
 }
 
 impl Default for Engine {
@@ -76,6 +81,7 @@ impl Default for Engine {
             next_motion: 1,
             last_mods: Mods::NONE,
             regex_cache: HashMap::new(),
+            device: None,
         }
     }
 }
@@ -111,16 +117,24 @@ impl Engine {
     }
 
     pub fn key_down(&mut self, key: Key, mods: Mods, repeat: bool, time: f64) -> Vec<Output> {
-        if repeat || self.active.contains_key(&key) {
-            return self.repeat_key(key);
+        self.key_down_from(key, mods, repeat, time, None)
+    }
+
+    /// physical: 실제로 누른 키. 키보드별 바꾸기를 거친 키로 규칙을 맞추고, 누른 상태는 실제 키로 기억한다(뗄 때 같은 키로 온다).
+    pub fn key_down_from(&mut self, physical: Key, mods: Mods, repeat: bool, time: f64,
+                         device: Option<KeySource>) -> Vec<Output> {
+        if repeat || self.active.contains_key(&physical) {
+            return self.repeat_key(physical);
         }
         self.interrupt();
+        self.device = device;
+        let key = device.and_then(|d| self.rules.device_keys.get(&d.id)?.get(&physical).copied()).unwrap_or(physical);
         // 맞추는 동안 변수·정규식 저장소를 고쳐야 해서 조작 목록을 잠깐 꺼내 둔다
         let manipulators = std::mem::take(&mut self.rules.manipulators);
         let mut out = None;
         for m in &manipulators {
             if let Some(strip) = self.matches(m, key, mods) {
-                out = Some(self.apply(m, key, mods, strip, time));
+                out = Some(self.apply(m, physical, mods, strip, time));
                 break;
             }
         }
@@ -128,11 +142,13 @@ impl Engine {
         if let Some(out) = out {
             return out;
         }
-        if let Some(&to) = self.rules.simple.get(&key) {
-            self.active.insert(key, Active { simple_to: Some(to), ..Default::default() });
+        // 규칙에 안 걸렸다: 키보드별로 바꾼 키면 그 키, 아니면 전체 단순 바꾸기
+        let to = if key != physical { Some(key) } else { self.rules.simple.get(&key).copied() };
+        if let Some(to) = to {
+            self.active.insert(physical, Active { simple_to: Some(to), ..Default::default() });
             return vec![Output::Key { key: to, down: true, mods: out_mods(mods, Mods::NONE, Mods::NONE), repeat: false }];
         }
-        self.active.insert(key, Active { passthrough: true, ..Default::default() });
+        self.active.insert(physical, Active { passthrough: true, ..Default::default() });
         vec![Output::Pass]
     }
 
@@ -214,6 +230,10 @@ impl Engine {
                     re.as_ref().is_some_and(|r| r.is_match(&id))
                 });
                 if c.kind == "frontmost_application_if" { hit } else { !hit }
+            }
+            "device_if" | "device_unless" => {
+                let hit = self.device.is_some_and(|d| c.identifiers.iter().any(|i| i.matches(&d)));
+                if c.kind == "device_if" { hit } else { !hit }
             }
             _ => false,
         }

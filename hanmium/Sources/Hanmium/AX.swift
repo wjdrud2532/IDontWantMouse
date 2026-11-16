@@ -165,6 +165,9 @@ final class Element {
         return CGPoint(x: visibleFrame.midX, y: visibleFrame.midY)
     }
 
+    /// 라벨을 그릴 자리: 언제나 보이는 틀의 정가운데(사용자 요청 2026-11-16). 누르는 자리(clickPoint)와는 다를 수 있다.
+    var labelPoint: CGPoint { CGPoint(x: visibleFrame.midX, y: visibleFrame.midY) }
+
     /// 두 줄 넘게 접힌 링크의 틀은 첫 줄 오른쪽과 마지막 줄 왼쪽을 함께 감싸서, 가운데가 줄 사이 빈 곳이거나
     /// 글자가 없는 쪽이라 눌러도 링크가 아니다(Claude 앱의 긴 URL). 안쪽 글자 요소에 첫 글자 자리를 물어서
     /// 틀이 그 글자보다 1.5배 넘게 높고 글자가 위쪽에 있으면(여백만 있는 한 줄 링크는 글자가 가운데) 첫 글자를 누른다.

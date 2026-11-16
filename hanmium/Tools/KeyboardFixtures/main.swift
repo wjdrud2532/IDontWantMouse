@@ -83,6 +83,26 @@ do {
     expect("모든 키보드로 되돌림", rule.keyboards.count, 0)
 }
 
+// 0b. 떼기를 놓친 키(블루투스 키보드가 누른 채 끊겼다 붙음): 다음 키를 누를 때 실제로 안 눌려 있으면 뗀 것으로 친다.
+//     ₩ 레이어가 풀려 h 는 그대로, 혼자 누르기 ₩ 는 나가지 않는다. 시험 도구가 보낸 키(hardware: false)는 건드리지 않는다.
+do {
+    let e = makeEngine()
+    let g = k("grave_accent_and_tilde")
+    _ = e.keyDown(g, flags: none, isRepeat: false, time: 0)
+    expect("놓친 ₩ 를 뗀 것으로", e.releaseStale(except: k("h"), isDown: { _ in false }, time: 0.2), [])
+    expect("₩ 레이어가 풀려 h 그대로", e.keyDown(k("h"), flags: none, isRepeat: false, time: 0.2), [.pass])
+    _ = e.keyUp(k("h"), flags: none, time: 0.3)
+    expect("뒤늦게 온 ₩ 떼기는 그냥 보냄", e.keyUp(g, flags: none, time: 0.4), [.pass])
+    _ = e.keyDown(g, flags: none, isRepeat: false, time: 1)
+    expect("아직 눌려 있으면 그대로", e.releaseStale(except: k("h"), isDown: { _ in true }, time: 1.1), [])
+    expect("₩ + h → ←", e.keyDown(k("h"), flags: none, isRepeat: false, time: 1.1), [.key(123, down: true, flags: arrow, isRepeat: false)])
+    _ = e.keyUp(k("h"), flags: none, time: 1.2)
+    _ = e.keyUp(g, flags: none, time: 1.3)
+    _ = e.keyDown(g, flags: none, isRepeat: false, time: 2, hardware: false)
+    expect("보낸 키는 확인하지 않음", e.releaseStale(except: k("h"), isDown: { _ in false }, time: 2.1), [])
+    expect("보낸 ₩ + h → ←", e.keyDown(k("h"), flags: none, isRepeat: false, time: 2.1), [.key(123, down: true, flags: arrow, isRepeat: false)])
+}
+
 // 1. ₩ 만 짧게: 뗄 때 ₩
 do {
     let e = makeEngine()

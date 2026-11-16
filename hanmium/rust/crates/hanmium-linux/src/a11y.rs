@@ -177,6 +177,15 @@ impl A11y {
         (out, visited)
     }
 
+    /// 검색에 쓸 설명(접근성 description). 대상마다 동시에 묻는다.
+    pub async fn descriptions(&self, targets: &[Target]) -> Vec<String> {
+        let asks = targets.iter().map(|t| async move {
+            let Ok(p) = t.object.as_accessible_proxy(self.bus()).await else { return String::new() };
+            p.description().await.unwrap_or_default()
+        });
+        futures_util::future::join_all(asks).await
+    }
+
     async fn target(&self, p: &AccessibleProxy<'_>, object: ObjectRefOwned, role: Role, base: Rect, screen: &Rect)
         -> Option<Target> {
         let proxies = p.proxies().await.ok()?;

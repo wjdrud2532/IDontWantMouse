@@ -14,6 +14,8 @@ enum ChromeJS {
         let rect: CGRect
         let title: String
         let role: String
+        /// 링크·단추가 아니라 손가락 포인터로 알아본 상자(카드 등)
+        var pointer = false
     }
 
     enum Failure: Error {
@@ -44,6 +46,23 @@ enum ChromeJS {
         for (const inner of el.querySelectorAll(sel)) seen.add(inner);
         const text = (el.innerText || el.value || el.getAttribute('aria-label') || el.title || el.getAttribute('placeholder') || '').trim().replace(/\s+/g, ' ').slice(0, 80);
         out.push([r.left, r.top, r.width, r.height, text, el.tagName, el.getAttribute('role') || '']);
+      }
+      // 클릭 처리기만 단 상자(React 카드 등, 링크·단추가 아니라 접근성 검색에도 위 목록에도 안 걸린다): 손가락 포인터인
+      // 가장 바깥 것. 안에 링크·단추가 있으면 그것을 누르면 되므로 뺀다. 화면 절반보다 큰 것(바탕 전체)도 뺀다.
+      for (const el of document.querySelectorAll('div, li, article, section, figure, img, span, td, tr, dd, dt')) {
+        if (seen.has(el)) continue;
+        const st = getComputedStyle(el);
+        if (st.cursor !== 'pointer' || st.visibility === 'hidden' || st.pointerEvents === 'none') continue;
+        const parent = el.parentElement;
+        if (parent && getComputedStyle(parent).cursor === 'pointer') continue;
+        const r = el.getBoundingClientRect();
+        if (r.width < 8 || r.height < 8 || r.bottom <= 0 || r.right <= 0 || r.top >= vh || r.left >= vw) continue;
+        if (r.width * r.height > vw * vh / 2 || el.querySelector(sel)) continue;
+        const cx = Math.min(Math.max(r.left + r.width / 2, 1), vw - 1), cy = Math.min(Math.max(r.top + r.height / 2, 1), vh - 1);
+        const hit = document.elementFromPoint(cx, cy);
+        if (hit && hit !== el && !el.contains(hit)) continue;
+        const text = (el.innerText || el.getAttribute('aria-label') || el.title || el.getAttribute('alt') || '').trim().replace(/\s+/g, ' ').slice(0, 80);
+        out.push([r.left, r.top, r.width, r.height, text, el.tagName, 'pointer']);
       }
       return JSON.stringify({w: vw, h: vh, t: out});
     })()
@@ -77,7 +96,7 @@ enum ChromeJS {
             case (_, "tab"): "AXRadioButton"
             default: "AXButton"
             }
-            return Target(rect: rect, title: item[4] as? String ?? "", role: axRole)
+            return Target(rect: rect, title: item[4] as? String ?? "", role: axRole, pointer: role == "pointer")
         }
         return .success(targets)
     }

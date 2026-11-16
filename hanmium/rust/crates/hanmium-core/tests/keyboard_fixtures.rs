@@ -186,3 +186,66 @@ fn keyboard_fixtures() {
     assert!(c.failures.is_empty(), "{}", c.failures.join("\n"));
     assert_eq!(c.count, 46, "맥판과 같은 46개");
 }
+
+// 맥판 0번: 키보드별 바꾸기(키보드 A: ISO 로 보여 왼쪽 위가 § 인 키보드, § → ₩)·키보드 조건(device_if).
+// 다른 키보드와 모르는 키보드는 그대로.
+#[test]
+fn per_keyboard() {
+    use hanmium_core::devices::{DeviceSettings, KeySource, KeyboardId};
+    let kb_a = KeySource { id: KeyboardId { vendor: 0xFFFE, product: 0x0001 }, built_in: false };
+    let kb_b = KeySource { id: KeyboardId { vendor: 0xFFFE, product: 0x0002 }, built_in: false };
+    let settings = DeviceSettings::from_json(&serde_json::json!({
+        "identifiers": { "vendor_id": 0xFFFE, "product_id": 0x0001, "is_keyboard": true },
+        "simple_modifications": [
+            { "from": { "key_code": "non_us_backslash" }, "to": [{ "key_code": "grave_accent_and_tilde" }] },
+            { "from": { "key_code": "left_command" }, "to": [{ "key_code": "left_option" }] }
+        ]
+    }))
+    .unwrap();
+    // 맥은 수정키가 낀 것을 HID 단계에서 하므로 엔진에는 § → ₩ 만
+    assert_eq!(settings.modifier_pairs(), vec![("left_command".to_string(), "left_option".to_string())]);
+    assert_eq!(settings.key_map(true).len(), 2);
+    let mut e = engine();
+    e.rules.device_keys.insert(kb_a.id, settings.key_map(false));
+    let sec = k("non_us_backslash");
+    let a = Some(kb_a);
+    assert_eq!(e.key_down_from(sec, N, false, 0.0, a), vec![], "키보드 A § 누름(₩ 레이어)");
+    assert_eq!(e.key_down_from(k("h"), N, false, 0.1, a), vec![key("left_arrow", true, N)], "키보드 A § + h → ←");
+    e.key_up(k("h"), N, 0.2);
+    assert_eq!(e.key_up(sec, N, 0.3), vec![], "키보드 A § 뗌");
+    assert_eq!(e.key_down_from(sec, N, false, 1.0, a), vec![], "키보드 A § 혼자");
+    assert_eq!(e.key_up(sec, N, 1.1), vec![key("grave_accent_and_tilde", true, N), key("grave_accent_and_tilde", false, N)],
+               "키보드 A § 혼자 뗌 → ₩");
+    assert_eq!(e.key_down_from(sec, N, false, 2.0, Some(kb_b)), vec![Output::Pass], "키보드 B § 그대로");
+    assert_eq!(e.key_up(sec, N, 2.1), vec![Output::Pass], "키보드 B § 뗌 그대로");
+    assert_eq!(e.key_down(sec, N, false, 3.0), vec![Output::Pass], "모르는 키보드 § 그대로");
+    e.key_up(sec, N, 3.1);
+    // § + ⌃h → ⌃← (화면 전환)
+    let lctrl = Mods::LCTRL;
+    e.key_down_from(sec, N, false, 3.5, a);
+    e.modifiers_changed(lctrl);
+    assert_eq!(e.key_down_from(k("h"), lctrl, false, 3.6, a), vec![key("left_arrow", true, lctrl)], "키보드 A § + ⌃h → ⌃←");
+    e.key_up(k("h"), lctrl, 3.7);
+    e.modifiers_changed(N);
+    e.key_up(sec, N, 3.8);
+    // 규칙에 안 걸리는 키를 키보드별로 바꾸면 바꾼 키로(반복·뗌도)
+    e.rules.device_keys.get_mut(&kb_a.id).unwrap().insert(k("q"), k("w"));
+    assert_eq!(e.key_down_from(k("q"), N, false, 4.0, a), vec![key("w", true, N)], "키보드 A q → w");
+    assert_eq!(e.key_down_from(k("q"), N, true, 4.5, a), vec![rep("w")], "키보드 A q 반복 → w");
+    assert_eq!(e.key_up(k("q"), N, 4.6), vec![key("w", false, N)], "키보드 A q 뗌 → w");
+    // device_if: 규칙을 키보드 A 에서만
+    let mut rule = Rule { json: serde_json::json!({ "description": "키보드 A 에서만 x → y", "manipulators": [
+        { "type": "basic", "from": { "key_code": "x" }, "to": [{ "key_code": "y" }] }] }) };
+    rule.set_keyboards(&[kb_a.id]);
+    assert_eq!(rule.keyboards(), vec![kb_a.id], "규칙의 키보드");
+    let mut ms: Vec<_> = rule.manipulators().into_iter().flatten().collect();
+    ms.extend(std::mem::take(&mut e.rules.manipulators));
+    e.rules.manipulators = ms;
+    assert_eq!(e.key_down_from(k("x"), N, false, 5.0, a), vec![key("y", true, N)], "키보드 A x → y");
+    e.key_up(k("x"), N, 5.1);
+    assert_eq!(e.key_down_from(k("x"), N, false, 6.0, Some(kb_b)), vec![Output::Pass], "키보드 B x 그대로");
+    e.key_up(k("x"), N, 6.1);
+    rule.set_keyboards(&[]);
+    assert!(rule.keyboards().is_empty(), "모든 키보드로 되돌림");
+    assert!(rule.json["manipulators"][0].get("conditions").is_none(), "조건이 비면 지운다");
+}

@@ -6,6 +6,8 @@
 //   Activate(id)         그 창을 앞으로
 //   Windows()            보이는 창 목록(JSON): id·pid·앱 id·제목·틀·버퍼 사각형·포커스, 앞에서 뒤 순서
 //   ShowOverlay(json)    라벨·사각형·번호를 모든 창 위에 그린다. 다시 부르면 바꿔 그린다.
+//   ShowSearch(json)     검색 칸(입력기로 한글도) + 상태 줄. 친 글자는 Key 신호 {"search": 글자}, Tab·↑·↓·Return·Esc 는
+//                        보통 Key 신호로 보낸다. Grab(true) 뒤에 부른다.
 //   HideOverlay()
 //   Grab(on)             모드 동안 키보드를 잡아 키를 신호 Key(json) 로 보낸다 (포인터·휠도 잡힌다: 라벨 모드)
 //   KeyFocus(on)         키만 받고 포인터·휠은 앱으로 그대로 간다 (스크롤 모드: 가상 휠이 앱에 닿아야 한다).
@@ -40,6 +42,7 @@ const IFACE = `<node><interface name="org.hanmium.Shell">
   <method name="Windows"><arg type="s" direction="out" name="json"/></method>
   <method name="Activate"><arg type="t" direction="in" name="id"/></method>
   <method name="ShowOverlay"><arg type="s" direction="in" name="json"/></method>
+  <method name="ShowSearch"><arg type="s" direction="in" name="json"/></method>
   <method name="KeyFocus"><arg type="b" direction="in" name="on"/><arg type="b" direction="out"/></method>
   <method name="HideOverlay"/>
   <method name="Grab"><arg type="b" direction="in" name="on"/><arg type="b" direction="out" name="ok"/></method>
@@ -354,19 +357,28 @@ class Service {
         });
         this._overlay.connect('key-press-event', (_a, e) => this._key(e, true));
         this._overlay.connect('key-release-event', (_a, e) => this._key(e, false));
+        // 그림(라벨·사각형·번호)은 따로 한 층에: ShowOverlay 가 다시 그려도 검색 칸은 남는다
+        this._layer = new St.Widget({x: 0, y: 0, width: global.stage.width, height: global.stage.height});
+        this._overlay.add_child(this._layer);
         Main.uiGroup.add_child(this._overlay);
         return this._overlay;
     }
 
-    // spec: {labels:[{x,y,text,typed}], rects:[{x,y,w,h,kind}], badges:[{x,y,text,dim}]}
+    // spec: {labels:[{x,y,text,typed}], rects:[{x,y,w,h,kind,focused}], badges:[{x,y,text,dim}]}
+    //   kind: border(스크롤 영역) · slab(다른 영역 바탕) · match(검색 결과, focused 는 굵게)
     ShowOverlay(json) {
         const spec = JSON.parse(json);
-        const o = this._ensureOverlay();
+        this._ensureOverlay();
+        const o = this._layer;
         o.destroy_all_children();
         for (const r of spec.rects ?? []) {
-            const style = r.kind === 'slab'
-                ? 'background-color: rgba(255,255,255,0.06); border-radius: 10px;'
-                : 'border: 3px solid rgba(64,156,255,0.95); border-radius: 10px;';
+            let style = 'border: 3px solid rgba(64,156,255,0.95); border-radius: 10px;';
+            if (r.kind === 'slab')
+                style = 'background-color: rgba(255,255,255,0.06); border-radius: 10px;';
+            else if (r.kind === 'match')
+                style = r.focused
+                    ? 'border: 3px solid rgba(64,156,255,0.95); border-radius: 5px; background-color: rgba(64,156,255,0.12);'
+                    : 'border: 2px solid rgba(64,156,255,0.5); border-radius: 5px;';
             o.add_child(new St.Widget({x: r.x, y: r.y, width: r.w, height: r.h, style}));
         }
         for (const l of spec.labels ?? []) {
@@ -393,11 +405,48 @@ class Service {
         }
     }
 
+    // spec: {placeholder, status}. 처음 부르면 칸을 만들고 키 포커스를 준다. 다시 부르면 상태 줄만 바꾼다.
+    ShowSearch(json) {
+        const spec = JSON.parse(json);
+        const o = this._ensureOverlay();
+        if (!this._search) {
+            const width = 520;
+            const box = new St.BoxLayout({vertical: true, style: 'spacing: 4px;'});
+            const entry = new St.Entry({
+                can_focus: true, hint_text: spec.placeholder ?? '',
+                style: `width: ${width}px; font-size: 17px; padding: 6px 10px; border-radius: 8px;`
+                    + ' background-color: rgba(28,28,30,0.96); color: white; border: 1px solid rgba(255,255,255,0.3);',
+            });
+            const status = new St.Label({
+                style: 'font-size: 12px; color: white; background-color: rgba(26,26,26,0.92); padding: 2px 6px; border-radius: 4px;',
+            });
+            box.add_child(entry);
+            box.add_child(status);
+            o.add_child(box);
+            const m = Main.layoutManager.primaryMonitor;
+            box.set_position(Math.round(m.x + (m.width - width) / 2), Math.round(m.y + 120));
+            const text = entry.clutter_text;
+            // 입력기(한글)가 글자를 다 만든 뒤에만 바뀐다
+            text.connect('text-changed', () => this.emit('Key', JSON.stringify({search: text.get_text()})));
+            // 고르기·닫기 키는 칸이 쓰지 않고 데몬으로. 그 밖의 키는 칸이 받는다(입력기 포함).
+            const keys = [Clutter.KEY_Tab, Clutter.KEY_ISO_Left_Tab, Clutter.KEY_Up, Clutter.KEY_Down,
+                Clutter.KEY_Return, Clutter.KEY_KP_Enter, Clutter.KEY_ISO_Enter, Clutter.KEY_Escape];
+            text.connect('key-press-event', (_a, e) => keys.includes(e.get_key_symbol())
+                ? this._key(e, true) : Clutter.EVENT_PROPAGATE);
+            this._search = {entry, status};
+        }
+        this._search.status.text = spec.status ?? '';
+        if (global.stage.get_key_focus() !== this._search.entry.clutter_text)
+            this._search.entry.clutter_text.grab_key_focus();
+    }
+
     HideOverlay() {
         this.Grab(false);
         this.KeyFocus(false);
         this._overlay?.destroy();
         this._overlay = null;
+        this._layer = null;
+        this._search = null;
     }
 
     Grab(on) {

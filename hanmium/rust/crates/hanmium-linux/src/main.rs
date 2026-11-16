@@ -4,6 +4,7 @@
 //!   hanmium dump                    앞 창의 클릭 대상 (AT-SPI)
 //!   hanmium areas                   앞 창의 스크롤 영역과 지금 스크롤 위치 표시값(시험용)
 //!   hanmium labels                  라벨 모드 한 번(시험용)
+//!   단축키: labels(라벨)·search(검색)·scroll(스크롤). 라벨에서 / 는 검색, j·k 는 스크롤.
 //!   창 좌표 원점은 앱이 알려 주는 창 크기로 고른다(--frame·--buffer 로 고정).
 //! 확장(org.hanmium.Shell)이 켜진 GNOME 세션에서 돌린다. 시험은 rust/linux/test-session.sh.
 
@@ -11,12 +12,14 @@ mod a11y;
 mod evdev_keys;
 mod label_mode;
 mod scroll_mode;
+mod search_mode;
 mod shell;
 
 use a11y::{A11y, Origin};
 use futures_util::StreamExt;
 use label_mode::{find_targets, front_window, LabelMode, Res, Step};
 use scroll_mode::{ScrollMode, ScrollStep};
+use search_mode::{SearchMode, SearchStep};
 use shell::ShellProxy;
 use std::time::{Duration, Instant};
 
@@ -123,11 +126,13 @@ enum Event {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Kind {
     Labels,
+    Search,
     Scroll,
 }
 
 enum Mode {
     Labels(LabelMode),
+    Search(SearchMode),
     Scroll(ScrollMode),
 }
 
@@ -135,6 +140,7 @@ impl Mode {
     fn kind(&self) -> Kind {
         match self {
             Mode::Labels(_) => Kind::Labels,
+            Mode::Search(_) => Kind::Search,
             Mode::Scroll(_) => Kind::Scroll,
         }
     }
@@ -142,6 +148,7 @@ impl Mode {
     async fn close(&mut self, shell: &ShellProxy<'_>) {
         let r = match self {
             Mode::Labels(m) => m.close(shell).await.map(|_| ()),
+            Mode::Search(m) => m.close(shell).await.map(|_| ()),
             Mode::Scroll(m) => m.close(shell).await,
         };
         if let Err(e) = r {
@@ -153,6 +160,7 @@ impl Mode {
 async fn open(kind: Kind, shell: &ShellProxy<'_>, a: &A11y, origin: Origin, started: Instant) -> Option<Mode> {
     let r = match kind {
         Kind::Labels => LabelMode::open(shell, a, origin, started).await.map(Mode::Labels),
+        Kind::Search => SearchMode::open(shell, a, origin, started).await.map(Mode::Search),
         Kind::Scroll => ScrollMode::open(shell, a, origin, started).await.map(Mode::Scroll),
     };
     match r {
@@ -235,6 +243,7 @@ async fn run(origin: Origin) -> Res<()> {
                 let started = Instant::now();
                 let kind = match name.as_str() {
                     "labels" => Kind::Labels,
+                    "search" => Kind::Search,
                     "scroll" => Kind::Scroll,
                     other => {
                         eprintln!("아직 없는 모드: {other}");
@@ -282,6 +291,7 @@ async fn run(origin: Origin) -> Res<()> {
                     });
                     continue;
                 }
+                let mut to_search = false;
                 let next = match m {
                     Mode::Labels(l) => match l.key(&shell, &a, &json).await {
                         Ok(Step::Continue) => Ok(None),
@@ -289,6 +299,10 @@ async fn run(origin: Origin) -> Res<()> {
                         Ok(Step::Send(keys)) => {
                             pending.extend(keys);
                             send_on = vec![42, 54];
+                            Ok(None)
+                        }
+                        Ok(Step::ToSearch) => {
+                            to_search = true;
                             Ok(None)
                         }
                         Ok(Step::ToScroll(code)) => {
@@ -300,6 +314,11 @@ async fn run(origin: Origin) -> Res<()> {
                             }
                             Ok(Some(s))
                         }
+                        Err(e) => Err(e),
+                    },
+                    Mode::Search(sm) => match sm.key(&shell, &a, &json).await {
+                        Ok(SearchStep::Continue) => Ok(None),
+                        Ok(SearchStep::Done) => Ok(Some(None)),
                         Err(e) => Err(e),
                     },
                     Mode::Scroll(sm) => match sm.key(&shell, &json).await {
@@ -319,6 +338,19 @@ async fn run(origin: Origin) -> Res<()> {
                         Err(e) => Err(e),
                     },
                 };
+                // 라벨에서 /: 찾은 대상 그대로 검색 모드로 (키보드는 잡은 채)
+                if to_search {
+                    if let Some(Mode::Labels(l)) = mode.take() {
+                        match SearchMode::from_labels(&shell, &a, l.into_targets()).await {
+                            Ok(s) => mode = Some(Mode::Search(s)),
+                            Err(e) => {
+                                eprintln!("검색 모드로 넘어가지 못함: {e}");
+                                let _ = shell.hide_overlay().await;
+                            }
+                        }
+                    }
+                    continue;
+                }
                 match next {
                     Ok(None) => {}
                     Ok(Some(new)) => mode = new,

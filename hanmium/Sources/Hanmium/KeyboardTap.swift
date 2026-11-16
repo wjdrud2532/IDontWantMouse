@@ -154,9 +154,14 @@ final class KeyboardTap {
             engine.interrupt()
             outputs = [.pass]
         case .keyDown:
-            outputs = engine.keyDown(code, flags: event.flags,
-                                     isRepeat: event.getIntegerValueField(.keyboardEventAutorepeat) != 0, time: time,
-                                     device: device)
+            let isRepeat = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
+            // 실제 키보드에서 온 키인가(시험 도구가 보낸 키는 HID 상태에 없어서 떼기 확인을 하지 않는다)
+            let hardware = event.getIntegerValueField(.eventSourceStateID) == Int64(CGEventSourceStateID.hidSystemState.rawValue)
+            let stale = hardware && !isRepeat
+                ? engine.releaseStale(except: code, isDown: { CGEventSource.keyState(.hidSystemState, key: $0) }, time: time) : []
+            if !stale.isEmpty { Log.write("키보드 규칙: 떼기를 놓친 키를 뗀 것으로 침 (\(stale.count)개 내보냄)") }
+            outputs = stale + engine.keyDown(code, flags: event.flags, isRepeat: isRepeat, time: time, device: device,
+                                             hardware: hardware)
         case .keyUp:
             outputs = engine.keyUp(code, flags: event.flags, time: time)
         case .flagsChanged:
@@ -167,8 +172,9 @@ final class KeyboardTap {
         }
         lock.unlock()
         if outputs == [.pass] { return Unmanaged.passUnretained(event) }
-        perform(outputs)
-        return nil
+        // 떼기를 놓친 키를 먼저 내보내고, 이번 키는 그대로 보낼 수도 있다
+        perform(outputs.filter { $0 != .pass })
+        return outputs.contains(.pass) ? Unmanaged.passUnretained(event) : nil
     }
 
     private func perform(_ outputs: [KeyboardEngine.Output]) {

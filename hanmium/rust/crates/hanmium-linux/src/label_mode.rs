@@ -1,4 +1,5 @@
-//! 라벨 모드: 앞 창의 클릭 대상에 라벨을 띄우고, 친 글자로 골라 누른다.
+//! 라벨 모드: 앞 창의 클릭 대상에 라벨을 띄우고, 친 글자로 골라 누른다. 마지막 글자를 Shift 와 함께 → 새 탭(가운데 클릭),
+//! Ctrl → 오른쪽 클릭, Alt → 두 번 클릭 (맥판과 같은 뜻).
 
 use crate::a11y::{A11y, Origin, Target};
 use crate::evdev_keys;
@@ -16,6 +17,8 @@ pub enum Step {
     ToScroll(u16),
     /// Shift+h·l·j·k: 앱에 보낼 단축키 (스크롤 모드와 같음, scroll_mode::shift_action)
     Send(Vec<(u16, bool)>),
+    /// /: 찾은 대상 그대로 검색 모드로
+    ToSearch,
 }
 
 pub struct LabelMode {
@@ -107,6 +110,7 @@ impl LabelMode {
                 shell.show_overlay("{}").await?;
                 return Ok(Step::ToScroll(code));
             }
+            Some("slash") if !alt && !ctrl && !shift && self.typed.is_empty() => return Ok(Step::ToSearch),
             Some("delete_or_backspace") => {
                 self.typed.pop();
             }
@@ -122,16 +126,17 @@ impl LabelMode {
         } else if matching.len() == 1 && self.names[matching[0]] == self.typed {
             shell.hide_overlay().await?;
             let t = &self.targets[matching[0]];
-            let pressed = a.activate(t).await;
-            if !pressed {
-                let (x, y) = t.rect.center();
-                shell.click(x, y, 1).await?;
-            }
-            println!("고름 {}: {:?} {:?} ({})", self.typed, t.role, t.name, if pressed { "접근성 동작" } else { "클릭" });
+            let how = press(shell, a, t, shift, ctrl, alt).await?;
+            println!("고름 {}: {:?} {:?} ({how})", self.typed, t.role, t.name);
             return Ok(Step::Done);
         }
         shell.show_overlay(&self.overlay()).await?;
         Ok(Step::Continue)
+    }
+
+    /// 검색 모드로 넘길 대상
+    pub fn into_targets(self) -> Vec<Target> {
+        self.targets
     }
 
     pub async fn close(&mut self, shell: &ShellProxy<'_>) -> Res<Step> {
@@ -139,4 +144,21 @@ impl LabelMode {
         println!("닫음");
         Ok(Step::Done)
     }
+}
+
+/// 대상을 누른다 (라벨·검색 모드 같음). 수정키 없으면 접근성 동작(없으면 클릭), Shift 새 탭(가운데 클릭: 브라우저는 새 탭으로
+/// 연다. 리눅스 Chrome 의 Shift-클릭은 새 창이라 쓰지 않는다), Ctrl 오른쪽 클릭, Alt 두 번 클릭.
+pub async fn press(shell: &ShellProxy<'_>, a: &A11y, t: &Target, shift: bool, ctrl: bool, alt: bool) -> Res<&'static str> {
+    if !shift && !ctrl && !alt && a.activate(t).await {
+        return Ok("접근성 동작");
+    }
+    // 덮개가 사라진 뒤에 눌러야 포인터 포커스가 창으로 간다
+    tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+    let (x, y) = t.rect.center();
+    let button = if ctrl { 3 } else if shift { 2 } else { 1 };
+    shell.click(x, y, button).await?;
+    if alt {
+        shell.click(x, y, button).await?;
+    }
+    Ok(if ctrl { "오른쪽 클릭" } else if shift { "가운데 클릭(새 탭)" } else if alt { "두 번 클릭" } else { "클릭" })
 }

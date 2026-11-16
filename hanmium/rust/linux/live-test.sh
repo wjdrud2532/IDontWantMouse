@@ -126,6 +126,32 @@ $S call MovePointer 300.0 300.0 >/dev/null; sleep 0.2; scroll; sleep 1; tap 1; s
 p=$($S call Pointer)
 [ "$p" = "(300.0, 300.0)" ]; ok $? "Esc → 포인터 제자리 $p"
 
+# ── 검색 모드 ── (시험 세션에는 입력기가 없어 영어 링크로. 칸은 St.Entry 라 실제 세션에서는 입력기로 한글도 친다)
+declare -A KC=([a]=30 [b]=48 [c]=46 [d]=32 [e]=18 [f]=33 [g]=34 [h]=35 [i]=23 [j]=36 [k]=37 [l]=38 [m]=50 [n]=49
+    [o]=24 [p]=25 [q]=16 [r]=19 [s]=31 [t]=20 [u]=22 [v]=47 [w]=17 [x]=45 [y]=21 [z]=44 [' ']=57)
+typ() { local s=$1 i; for ((i=0; i<${#s}; i++)); do tap "${KC[${s:i:1}]}"; done; }
+search() { k 56 true; k 53 true; k 53 false; k 56 false; }   # Alt+/
+fopened() { count "검색 모드 \["; }
+$S chrome "file://$PWD/linux/testpages/links.html"; sleep 3
+$S call Activate "$(win '링크 시험')" >/dev/null; sleep 0.5
+# 18. Alt+/ → 검색 칸, "alpha" → 맞는 것 2개, Tab → 둘째, Return → 그것을 누름
+b=$(fopened); search; sleep 1
+[ "$(fopened)" -gt "$b" ]; ok $? "검색 모드: Alt+/ 로 열림"
+typ alpha; sleep 0.4; tap 15; sleep 0.2; tap 28; sleep 0.8
+grep -q '검색 "alpha" → Link "alpha two"' $L; ok $? "검색 alpha → Tab → Return: alpha two 를 누름"
+# 19. 여러 낱말 · Return → 링크를 따라감
+search; sleep 1; typ "go long page"; sleep 0.4; tap 28; sleep 1.5
+t=$(title); [ "$t" = "긴 페이지 - Chrome" ]; ok $? "검색 'go long page' → Return → '$t'"
+# 20. 라벨에서 / → 검색으로, Esc → 아무것도 누르지 않고 닫힘
+k 56 true; tap 105; k 56 false; sleep 1.2      # Alt+← 뒤로
+b=$(count "검색 닫음"); press; sleep 1; tap 53; sleep 0.6; typ alpha; sleep 0.3; tap 1; sleep 0.4
+t=$(title); grep -q "라벨에서 검색 모드로" $L && [ "$(count "검색 닫음")" -gt "$b" ] && [ "$t" = "링크 시험 - Chrome" ]
+ok $? "라벨에서 / → 검색, Esc → 닫힘 ('$t' 그대로)"
+# 21. 맞는 것 없음 → Return 은 아무것도 안 누르고 칸이 남음, Esc 로 닫기
+search; sleep 1; typ zzzq; sleep 0.3; tap 28; sleep 0.4
+b=$(count "검색 닫음"); tap 1; sleep 0.4
+[ "$(count "검색 닫음")" -gt "$b" ]; ok $? "일치 없음: Return 은 무시, Esc 로 닫힘"
+
 grep -E "오류|못함|못했" $L | head -3
 $S stop >/dev/null
 echo "통과 $pass · 실패 $fail"

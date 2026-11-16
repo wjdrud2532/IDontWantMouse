@@ -9,6 +9,7 @@ pub trait Shell {
     fn windows(&self) -> zbus::Result<String>;
     fn activate(&self, id: u64) -> zbus::Result<()>;
     fn show_overlay(&self, json: &str) -> zbus::Result<()>;
+    fn show_search(&self, json: &str) -> zbus::Result<()>;
     fn hide_overlay(&self) -> zbus::Result<()>;
     fn grab(&self, on: bool) -> zbus::Result<bool>;
     fn click(&self, x: f64, y: f64, button: u32) -> zbus::Result<()>;

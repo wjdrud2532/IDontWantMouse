@@ -56,6 +56,8 @@ final class TreeBuilder {
     private var targets: [Element] = []
     /// 접근성 위치가 깨진 사이트의 웹 영역은 훑지 않는다(ChromeJS 로 대신 묻는다)
     private var skipWebArea = false
+    /// 웹 영역 검색 결과 중 웹 영역 맨 위 높이 1px 로 눌린 것 수(ChromeJS 설명의 Chrome 위치 버그 표시)
+    private var squashedInWeb = 0
     private var seenFrames = Set<FrameKey>()
     private(set) var visited = 0
     private let maxVisited = 6000
@@ -116,18 +118,19 @@ final class TreeBuilder {
             var web: (ref: AXUIElement?, frame: CGRect, host: String?)?
             var pageTargets: Result<[ChromeJS.Target], ChromeJS.Failure>?
             let pageQuery = DispatchGroup()
+            // 페이지에는 늘 같이 묻는다(창 훑기와 동시라 거의 더 걸리지 않는다): 클릭 처리기만 단 카드처럼 접근성 검색에 안 걸리는
+            // 대상을 더하고, 위치가 깨진 페이지면 페이지 것을 쓴다
             if let place, place.frame.width > 50, place.frame.height > 50 {
                 let frame = place.frame
                 web = (place.web, frame, place.web.flatMap(AXEnabler.host(of:)))
-                if place.web == nil || web?.host.map(AXEnabler.brokenHosts.contains) == true {
-                    skipWebArea = true
-                    pageQuery.enter()
-                    DispatchQueue.global(qos: .userInteractive).async {
-                        pageTargets = ChromeJS.targets(pid: self.pid, webArea: frame)
-                        pageQuery.leave()
-                    }
+                if place.web == nil || web?.host.map(AXEnabler.brokenHosts.contains) == true { skipWebArea = true }
+                pageQuery.enter()
+                DispatchQueue.global(qos: .userInteractive).async {
+                    pageTargets = ChromeJS.targets(pid: self.pid, webArea: frame)
+                    pageQuery.leave()
                 }
             }
+            squashedInWeb = 0
             defer { skipWebArea = false }
             let w = Element.fetch(window, clip: screenBounds)
             snap.anchor = w?.frame
@@ -140,26 +143,40 @@ final class TreeBuilder {
                 walk(front.ref, clip: screenBounds, depth: 0, owner: nil)
             }
             profile.mark("위에 뜬 창 훑기")
-            // Chrome 이 페이지 요소 위치를 잘못 줘서(ChromeJS 설명) 페이지 링크를 하나도 못 찾았으면 페이지에 직접 묻는다
-            if let web, let w, !targets.contains(where: { $0.role == "AXLink" }) {
-                if skipWebArea {
-                    pageQuery.wait()
-                } else {
-                    pageTargets = ChromeJS.targets(pid: pid, webArea: web.frame)
-                }
+            // Chrome 이 페이지 요소 위치를 잘못 줘서(ChromeJS 설명) 페이지 링크를 하나도 못 찾았거나, 일부가 웹 영역 맨 위 1px 로
+            // 눌려 있으면(위쪽 링크 몇 개만 맞고 나머지 카드가 빠진다: 2026-11-16 공연장 사이트) 페이지 것을 쓴다. 아니면 접근성
+            // 대상은 그대로 두고, 페이지에서 찾은 것 중 겹치지 않는 것(클릭 처리기만 단 카드 등)만 더한다.
+            if let web, let w {
+                pageQuery.wait()
+                let broken = skipWebArea || squashedInWeb >= 2 || !targets.contains(where: { $0.role == "AXLink" })
                 switch pageTargets ?? .failure(.failed("묻지 않음")) {
-                case .success(let found):
+                case .success(let found) where broken:
                     let webFrame = web.frame
                     targets.removeAll { webFrame.contains(CGPoint(x: $0.frame.midX, y: $0.frame.midY)) }
-                    targets += found.map { Element.region($0.rect, in: w, role: $0.role, title: $0.title) }
+                    targets += found.map { Element.region($0.rect, in: w, role: $0.role, title: $0.title) }.filter(\.isVisible)
                     if !skipWebArea, let host = web.host, found.contains(where: { $0.role == "AXLink" }) {
                         AXEnabler.brokenHosts.insert(host)
-                        Log.write("Chrome: \(host) 는 접근성 위치가 깨져 페이지에 직접 물음 → 대상 \(found.count)개 (다음부터 바로 묻는다)")
+                        Log.write("Chrome: \(host) 는 접근성 위치가 깨져(맨 위 1px \(squashedInWeb)개) 페이지에 직접 물음 → 대상 \(found.count)개 (다음부터 바로 묻는다)")
                     }
+                case .success(let found):
+                    let webFrame = web.frame
+                    let inWeb = targets.filter { webFrame.intersects($0.visibleFrame) }
+                    // 이미 찾은 것과 같은 것은 뺀다: 가운데가 이미 찾은 대상 안이거나, 이미 찾은 것이 거의 다 덮으면. (안에 링크·단추가
+                    // 든 상자는 페이지 쪽에서 이미 뺐다. 위에 떠 있는 머리글 단추가 카드 위쪽에 걸쳐도 카드는 남긴다.)
+                    let extra = found.filter { t in
+                        let c = CGPoint(x: t.rect.midX, y: t.rect.midY)
+                        let area = t.rect.width * t.rect.height
+                        return !inWeb.contains { a in
+                            if a.visibleFrame.insetBy(dx: -2, dy: -2).contains(c) { return true }
+                            let i = a.visibleFrame.intersection(t.rect)
+                            return !i.isNull && i.width * i.height >= 0.6 * area
+                        }
+                    }
+                    targets += extra.map { Element.region($0.rect, in: w, role: $0.role, title: $0.title) }.filter(\.isVisible)
                 case .failure(.disabled):
-                    Log.write("Chrome: 페이지에 직접 물으려면 Chrome 의 '보기 › 개발자 정보 › Apple Events 의 JavaScript 허용'을 켜야 합니다")
+                    if broken { Log.write("Chrome: 페이지에 직접 물으려면 Chrome 의 '보기 › 개발자 정보 › Apple Events 의 JavaScript 허용'을 켜야 합니다") }
                 case .failure(.failed(let why)):
-                    Log.write("Chrome: 페이지에 직접 묻지 못함: \(why.prefix(200))")
+                    if broken { Log.write("Chrome: 페이지에 직접 묻지 못함: \(why.prefix(200))") }
                 }
                 profile.mark("Chrome 페이지에 묻기")
             }
@@ -257,8 +274,9 @@ group.wait()
 
         if role == "AXWebArea", skipWebArea { return }
         if role == "AXWebArea", Config.useSearchPredicate, let found = searchWebArea(ref) {
-            for w in Self.fetchAll(found, clip: childClip) where w.enabled && w.isVisible && !Self.isWebContainer(w) {
-                add(w)
+            for w in Self.fetchAll(found, clip: childClip) {
+                if w.frame.height <= 1.5, w.frame.width >= 10, abs(w.frame.minY - e.frame.minY) <= 1.5 { squashedInWeb += 1 }
+                if w.enabled && w.isVisible && !Self.isWebContainer(w) { add(w) }
             }
             return
         }
@@ -800,14 +818,13 @@ enum AXEnabler {
 
     /// Chrome 이 버린 웹 페이지 트리를 다시 만들 때까지 잠깐 기다린다. 다시 켜 달라고 한 직후에는 웹 영역이 아직 없다
     /// (처음 물으면 탭·툴바만 나오고 0.1~0.5초 뒤에 페이지가 생긴다). 웹 영역이 있으면 바로 돌아온다.
-    /// 브라우저가 앞으로 왔을 때(라벨을 열기 전): 접근성을 켜 두고, 위치가 깨진 사이트면 Chrome 과 Apple Event 연결도 미리 맺는다.
+    /// 브라우저가 앞으로 왔을 때(라벨을 열기 전): 접근성을 켜 두고, Chrome 과 Apple Event 연결도 미리 맺는다(ChromeJS).
     /// TreeBuilder 의 직렬 큐에서 부른다.
     static func warmUp(pid: pid_t, bundleID: String) {
         let app = AXUIElementCreateApplication(pid)
         enable(app: app, pid: pid, bundleID: bundleID)
-        guard let window = AX.element(AX.copy(app, kAXFocusedWindowAttribute)),
-              let place = webPlace(in: window, app: app, bundleID: bundleID),
-              place.web == nil || place.web.flatMap(host(of:)).map(brokenHosts.contains) == true else { return }
+        // 라벨을 열 때마다 페이지에도 묻는다(카드 등). 첫 Apple Event 연결이 150ms 라 미리 맺어 둔다.
+        guard AX.element(AX.copy(app, kAXFocusedWindowAttribute)) != nil else { return }
         _ = ChromeJS.run(pid: pid, javascript: "0")
     }
 

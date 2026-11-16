@@ -2,10 +2,10 @@ import AppKit
 
 /// 라벨을 입력하거나(labels) 텍스트로 검색해서(search) 요소를 골라 클릭한다.
 ///
-/// 라벨 모드: 라벨 입력 → 왼쪽 클릭. 마지막 글자를 Shift 와 함께 → 오른쪽 클릭,
-///           Cmd → Cmd-클릭(새 탭), Option → 더블클릭. Backspace 로 지우기, '/' 로 검색 전환, 'j'·'k' 로 스크롤 모드(onScroll).
+/// 라벨 모드: 라벨 입력 → 왼쪽 클릭. 마지막 글자를 Shift·Cmd 와 함께 → Cmd-클릭(새 탭), Control → 오른쪽 클릭
+///           (macOS 의 Control-클릭), Option → 더블클릭. Backspace 로 지우기, '/' 로 검색 전환, 'j'·'k' 로 스크롤 모드(onScroll).
 /// 검색 모드: 제목·설명·값으로 찾기. Tab/↓ 다음, Shift-Tab/↑ 이전, Return 클릭
-///           (Shift-Return 오른쪽, Cmd-Return Cmd-클릭, Option-Return 더블클릭).
+///           (Shift·Cmd-Return 새 탭, Control-Return 오른쪽, Option-Return 더블클릭).
 final class ClickMode: NSObject, Mode, NSTextFieldDelegate {
     enum Kind { case labels, search }
 
@@ -78,7 +78,7 @@ final class ClickMode: NSObject, Mode, NSTextFieldDelegate {
         switch kind {
         case .labels:
             for (i, t) in targets.enumerated() where labels[i].hasPrefix(typed) {
-                let p = t.clickPoint
+                let p = t.labelPoint
                 guard rect.contains(p) else { continue }
                 Draw.pill(labels[i].uppercased(), typedCount: typed.count, center: p, within: rect)
             }
@@ -167,8 +167,9 @@ final class ClickMode: NSObject, Mode, NSTextFieldDelegate {
             return
         }
         let point = target.clickPoint
-        let button: Mouse.Button = modifiers.contains(.shift) ? .right : .left
-        let flags: CGEventFlags = modifiers.contains(.command) ? .maskCommand : []
+        // Shift 는 새 탭(Vimium 의 Shift 처럼). 전에는 오른쪽 클릭이었다(2026-11-16 바꿈): 오른쪽 클릭은 macOS 처럼 Control.
+        let button: Mouse.Button = modifiers.contains(.control) ? .right : .left
+        let flags: CGEventFlags = button == .left && !modifiers.intersection([.shift, .command]).isEmpty ? .maskCommand : []
         let count = modifiers.contains(.option) ? 2 : 1
         stop()
         // 오버레이가 사라진 뒤에 클릭해야 포커스가 꼬이지 않는다
