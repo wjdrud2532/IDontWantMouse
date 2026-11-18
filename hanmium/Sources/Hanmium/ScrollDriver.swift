@@ -51,6 +51,9 @@ final class ScrollDriver: NSObject {
     /// 반 페이지를 시작한 d/u 누름. 계속 누르고 있으면 계속 스크롤(continuous)로 넘긴다.
     private var paging: (key: UInt16, press: Int, start: CFTimeInterval, continuous: CGVector)?
     private var notchCarry = CGVector.zero
+    /// 이때까지는 보내지 않는다: 휠을 보낼 자리(WheelSpot)를 찾는 중(waitForAim). 가운데로 먼저 보내면 Chromium 이 그 자리의
+    /// 작은 스크롤 상자에 휠을 묶어 두어서, 자리를 찾은 뒤에도 키를 떼기 전까지 그 상자가 움직였다.
+    private var holdUntil: CFTimeInterval = 0
     private var lastTime: CFTimeInterval = 0
     private var running = false
     private var stopped = false
@@ -87,6 +90,19 @@ final class ScrollDriver: NSObject {
     func setAim(_ aim: Aim) {
         lock.lock()
         self.aim = aim
+        lock.unlock()
+    }
+
+    /// 휠을 보낼 자리를 찾는 동안(길어야 seconds) 움직임을 미룬다. 찾으면 aimReady.
+    func waitForAim(_ seconds: CFTimeInterval) {
+        lock.lock()
+        holdUntil = CACurrentMediaTime() + seconds
+        lock.unlock()
+    }
+
+    func aimReady() {
+        lock.lock()
+        holdUntil = 0
         lock.unlock()
     }
 
@@ -208,6 +224,12 @@ final class ScrollDriver: NSObject {
         guard !stopped else {
             lock.unlock()
             return finish()
+        }
+        if CACurrentMediaTime() < holdUntil {
+            // 기다린 동안은 움직이지 않은 것으로 친다: 풀린 첫 프레임은 한 프레임만큼부터
+            lastTime = 0
+            lock.unlock()
+            return
         }
         let step = motion(at: now, frame: frame)
         let idle = held.isEmpty && glide == nil && paging == nil && velocity == .zero

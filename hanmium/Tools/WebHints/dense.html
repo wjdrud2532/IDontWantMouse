@@ -1,0 +1,57 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>촘촘한 대상</title>
+<!-- 겹친 라벨 펼치기 시험(Tools/label-spread.sh). 가동률 막대(폭 1064 에 15분 칸 96개, 칸 폭 9px·간격 2px)는 실제로 본 화면과 같은 크기다. -->
+<style>
+  body { font: 14px -apple-system, system-ui, sans-serif; margin: 24px; color: #1f2329; background: #fff; }
+  .row { display: flex; gap: 10px; }
+  button { font: inherit; padding: 9px 16px; }
+  h3 { margin: 28px 0 0; font-size: 15px; }
+  .bar { display: flex; gap: 2px; width: 1064px; margin-top: 48px; }
+  .dot { flex: 1; min-width: 0; height: 32px; border-radius: 3px; cursor: pointer; background: #2c9f58; }
+  .dot.off { background: #5f6875; }
+  .dot.fail { background: #e0484e; }
+  .axis { display: flex; justify-content: space-between; width: 1064px; margin-top: 8px; font-size: 12px; color: #6b7280; }
+  .cols { display: flex; gap: 120px; margin-top: 70px; align-items: flex-start; }
+  .list { width: 260px; }
+  .list a { display: block; font-size: 7px; line-height: 9px; height: 9px; color: #2b67e8; }
+  .grid { display: grid; grid-template-columns: repeat(30, 10px); gap: 3px; }
+  .cell { width: 10px; height: 10px; background: #9be9a8; cursor: pointer; }
+</style>
+<div class="row">
+  <button id="b0">다시 시작</button><button id="b1">게이트웨이 확인</button><button id="b2">기록 보기</button>
+</div>
+<h3>지난 24시간 가동률</h3>
+<div class="bar" id="bar"></div>
+<div class="axis"><span>24시간 전</span><span>지금</span></div>
+<p><a id="far" href="#far">멀리 떨어진 링크</a></p>
+<div class="cols">
+  <div class="list" id="list"></div>
+  <div class="grid" id="grid"></div>
+</div>
+<script>
+  const bar = document.getElementById('bar');
+  for (let i = 0; i < 96; i++) {
+    const d = document.createElement('div');
+    d.className = 'dot' + (i < 34 ? ' off' : [85, 86, 87, 92].includes(i) ? ' fail' : '');
+    d.id = 'd' + i;
+    d.setAttribute('role', 'button');
+    bar.appendChild(d);
+  }
+  const list = document.getElementById('list');
+  for (let i = 0; i < 20; i++) {
+    const a = document.createElement('a');
+    a.href = '#l' + i;
+    a.id = 'l' + i;
+    a.textContent = '줄 ' + i;
+    list.appendChild(a);
+  }
+  const grid = document.getElementById('grid');
+  for (let i = 0; i < 7 * 30; i++) {
+    const c = document.createElement('div');
+    c.className = 'cell';
+    c.id = 'g' + i;
+    c.setAttribute('role', 'button');
+    grid.appendChild(c);
+  }
+</script>

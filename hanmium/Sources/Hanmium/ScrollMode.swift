@@ -78,8 +78,20 @@ final class ScrollMode: Mode {
     private var checking: (sent: CGVector, before: [CGFloat?])?
     /// 이 지점에서 "안 움직였다"가 한 번 나왔다: 표지를 새로 찾아 한 번 더 확인한 뒤에야 지점을 바꾼다
     private var doubtful = false
+    /// 이 지점에서 (두 번 확인해도) 안 움직인 방향(1 아래, -1 위). 두 방향 모두여야 지점을 바꾼다: 한 방향만이면 그쪽 끝이다.
+    private var failedDirections = Set<Int>()
     /// 앱·영역 종류마다 실제로 스크롤된 지점 후보 번호 (다음에 열 때 그것부터 쓴다)
     private static var aimMemory: [String: Int] = [:]
+    /// 지금 영역에서 휠을 보낼 빈 자리(WheelSpot, 웹 내용만). 영역을 고를 때마다 뒤에서 찾고, 찾으면 가운데 대신 쓴다.
+    private var spot: WheelSpot?
+    private var spotToken = 0
+    /// 앱·영역 자리마다 지난번에 찾은 빈 자리(없었으면 nil 로 남긴다). 라벨에서 j 를 누른 채 넘어오면 바로 보내야 해서
+    /// 먼저 쓰고, 뒤에서 다시 찾는다. 처음 보는 자리만 찾을 때까지 기다린다.
+    private static var spotMemory: [String: WheelSpot?] = [:]
+    private var spotKey: String {
+        let f = current.visibleFrame
+        return "\(pid) \(Int(f.minX)) \(Int(f.minY)) \(Int(f.width)) \(Int(f.height))"
+    }
 
     init(snapshot: ScrollSnapshot, screen: NSScreen) {
         pid = snapshot.pid
@@ -134,8 +146,10 @@ final class ScrollMode: Mode {
             // 휠을 보낼 지점이 맞는지 볼 표지는 새 요소에서 다시 찾는다
             aimConfirmed = false
             doubtful = false
+            failedDirections.removeAll()
             checking = nil
             findProbe()
+            findSpot()
         }
         guard !touched else { return }
         let start = Self.startIndex(for: snapshot, window: windowID).index
@@ -259,6 +273,8 @@ final class ScrollMode: Mode {
         let width = Config.scrollBorderWidth
         let moving = motion.map { !$0.isSettled } ?? false
         let blob = motion?.rect ?? current.visibleFrame
+        // 테두리가 움직이는 동안은 유리판·둘레를 휘지 않는다: 파고 지나가는 경계에서 휜 내용과 살아 있는 화면이 어긋났다
+        let refraction = motion?.refraction ?? 1
         if Config.inactiveAreaShown, Config.inactiveAreaStyle == .glass {
             let color = Config.inactiveAreaColor, fill = Config.inactiveFillOpacity
             // 유리판 = 영역 − 테두리(유리 막대 바깥까지). 갈 영역에도 유리판이 남아 있다가 테두리 모양대로 파이고,
@@ -280,7 +296,8 @@ final class ScrollMode: Mode {
                 // 유리판이 없는 곳(창의 나머지, 다른 창, 배경화면)도 테두리 둘레가 휜다. 영역 유리판은 그 위에 그린다.
                 Draw.draw(glass("배경") {
                     Draw.carvedBackground(rect, hole: hole.rect, holeRadius: hole.radius,
-                                          excluding: areas.filter { $0.window == currentWindow }.map(\.area.visibleFrame))
+                                          excluding: areas.filter { $0.window == currentWindow }.map(\.area.visibleFrame),
+                                          refraction: refraction)
                 })
             }
             for (i, a) in areas.enumerated() where a.window == currentWindow && rect.intersects(a.area.visibleFrame) {
@@ -290,7 +307,7 @@ final class ScrollMode: Mode {
                 if hole.rect.insetBy(dx: -Draw.slabBezel(for: slab), dy: -Draw.slabBezel(for: slab)).intersects(slab) {
                     let carved = glass("영역 \(i)") {
                         Draw.carvedGlassArea(slab, hole: hole.rect, holeRadius: hole.radius, color: color,
-                                             fillOpacity: fill).map { [$0] } ?? []
+                                             fillOpacity: fill, refraction: refraction).map { [$0] } ?? []
                     }
                     if !carved.isEmpty || Draw.collecting != nil {
                         Draw.draw(carved)
@@ -395,6 +412,8 @@ final class ScrollMode: Mode {
 
     private func focus(_ i: Int) {
         index = (i + areas.count) % areas.count
+        spot = notch == nil ? Self.spotMemory[spotKey] ?? nil : nil
+        spotToken += 1
         slabEdges[index] = nil
         restGlass.removeAll()
         moveBorder()
@@ -415,9 +434,10 @@ final class ScrollMode: Mode {
         }
         if target != nil {
             // 커서는 그대로 두고 영역 안 지점으로 보낸다. 처음 보낼 때 실제로 움직였는지 확인한다(armAimCheck).
-            aimIndex = Self.aimMemory[aimKey] ?? 0
-            aimConfirmed = false
+            aimIndex = spot != nil ? 0 : Self.aimMemory[aimKey] ?? 0
+            aimConfirmed = spot?.empty ?? false
             doubtful = false
+            failedDirections.removeAll()
             checking = nil
             scrollPoint = aimPoints[aimIndex]
             findProbe()
@@ -425,10 +445,67 @@ final class ScrollMode: Mode {
             probeToken += 1
             probe = nil
             armAimCheck()
-            aim(at: visible ?? center)
+            aim(at: spot.map(\.point).flatMap { reaches($0) ? $0 : nil } ?? visible ?? center)
         }
+        findSpot()
         overlay.redraw()
         retakeGlassSoon()
+    }
+
+    /// 웹 내용 영역이면 휠을 보낼 빈 자리를 뒤에서 찾는다(AX 를 여러 번 부른다). 찾기 전에는 가운데로 보낸다.
+    /// WezTerm 은 패널마다 칸으로 보내므로 찾지 않는다.
+    private func findSpot() {
+        guard notch == nil else { return }
+        spotToken += 1
+        // 처음 보는 자리면 찾을 때까지(웹이 아니면 바로 끝난다) 보내지 않는다. 지난번 결과가 있으면 그것으로 바로 보낸다.
+        if Self.spotMemory[spotKey] == nil { driver.waitForAim(0.15) } else { driver.aimReady() }
+        let token = spotToken, frame = current.visibleFrame, ref = current.ref, pid = pid, chosen = index, key = spotKey
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let found = WheelSpot.find(pid: pid, area: frame, element: ref)
+            DispatchQueue.main.async {
+                guard let self, !self.stopped, self.spotToken == token, self.index == chosen else { return }
+                self.driver.aimReady()
+                Self.spotMemory.updateValue(found, forKey: key)
+                if let found {
+                    self.use(found)
+                } else if self.spot != nil {
+                    // 지난번 자리가 이제는 아니다(배치가 바뀜): 예전처럼 가운데부터
+                    self.spot = nil
+                    self.resetAim()
+                }
+            }
+        }
+    }
+
+    private func use(_ s: WheelSpot) {
+        let same = spot.map { $0.point == s.point && $0.empty == s.empty } ?? false
+        spot = s
+        if !same {
+            let f = s.scrollerFrame
+            Log.write("휠 자리 [\(bundleID ?? "?")] 영역 \(index): 가운데 대신 \(s.empty ? "빈 띠" : "줄 끝") "
+                + "(\(Int(s.point.x)),\(Int(s.point.y))) · 스크롤 상자 \(s.scrollerClasses.first ?? "-") "
+                + "(\(Int(f.minX)),\(Int(f.minY)) \(Int(f.width))x\(Int(f.height)))")
+        }
+        if target != nil {
+            guard !same else { return }
+            resetAim()
+        } else if reaches(s.point) {
+            aim(at: s.point)
+        }
+    }
+
+    /// 휠 자리 후보를 처음(빈 자리, 없으면 가운데)부터. 빈 띠는 스크롤 상자 자신을 맞힌다고 확인했으니 따로 확인하지 않는다:
+    /// 끝에 닿아 안 움직일 때 "안 움직였다"로 보고 내용 위의 다음 후보로 옮기면 그 자리의 작은 상자가 움직였다.
+    /// 줄 끝·가운데는 처음 보낼 때 확인해서, 안 움직이면 오른쪽 1/4, 오른쪽 가장자리로 넘어간다.
+    private func resetAim() {
+        guard target != nil else { return }
+        aimIndex = 0
+        aimConfirmed = spot?.empty ?? false
+        doubtful = false
+        failedDirections.removeAll()
+        checking = nil
+        scrollPoint = aimPoints[0]
+        findProbe()
     }
 
     /// 움직임이 멎고 조금 뒤에 한 번만 찍는다
@@ -458,15 +535,17 @@ final class ScrollMode: Mode {
         CGWarpMouseCursorPosition(p)
     }
 
+    /// p 에서 이 영역의 창이 맨 위에 보이는지
+    private func reaches(_ p: CGPoint, stack: WindowStack = WindowStack.current()) -> Bool {
+        guard let top = stack.topmost(at: p) else { return false }
+        return top.pid == pid && top.bounds.isClose(to: windows[currentWindow].frame)
+    }
+
     /// 현재 영역 안에서 실제로 그 창이 맨 위에 보이는 지점. 가운데부터 보고, 가려졌으면 격자로 찾는다.
     private func visiblePoint() -> CGPoint? {
         let area = current.visibleFrame
-        let window = windows[currentWindow].frame
         let stack = WindowStack.current()
-        func reaches(_ p: CGPoint) -> Bool {
-            guard let top = stack.topmost(at: p) else { return false }
-            return top.pid == pid && top.bounds.isClose(to: window)
-        }
+        func reaches(_ p: CGPoint) -> Bool { self.reaches(p, stack: stack) }
         if reaches(center) { return center }
         for gy in 1...5 {
             for gx in 1...5 {
@@ -512,9 +591,7 @@ final class ScrollMode: Mode {
         let unsafe = TreeBuilder.clickableRoles.subtracting(["AXTextField", "AXTextArea"])
         func safe(_ p: CGPoint) -> Bool {
             guard let top = stack.topmost(at: p), top.pid == pid, top.bounds.isClose(to: window) else { return false }
-            var hit: AXUIElement?
-            guard AXUIElementCopyElementAtPosition(app, Float(p.x), Float(p.y), &hit) == .success, var el = hit
-            else { return true }
+            guard var el = AX.element(at: p, in: app) else { return true }
             // 글자를 품은 링크처럼 위쪽에 누를 수 있는 것이 있으면 피한다
             for _ in 0..<4 {
                 if let role = AX.string(AX.copy(el, kAXRoleAttribute)), unsafe.contains(role) { return false }
@@ -637,12 +714,14 @@ final class ScrollMode: Mode {
 
     // MARK: - 휠 보낼 지점 확인
 
-    /// 휠을 보낼 지점 후보. 가운데가 먼저다: 영역 안이 여러 칸이면 가장자리는 다른 칸일 수 있다(VS Code 의 Claude Code
-    /// 대화창 오른쪽에 Side question 창이 붙어 있을 때 오른쪽 가장자리로 보내서 대화가 움직이지 않았다, 2026-11-12).
-    /// 가운데의 표·코드 블록·임베드가 휠을 가로채 안 움직이면 오른쪽 1/4, 오른쪽 가장자리(보통 스크롤 막대 자리) 순서로 넘어간다.
+    /// 휠을 보낼 지점 후보. 웹 내용이면 영역 스크롤 상자의 빈 띠(WheelSpot)가, 아니면 가운데가 먼저다: 영역 안이 여러 칸이면
+    /// 가장자리는 다른 칸일 수 있다(VS Code 의 Claude Code 대화창 오른쪽에 Side question 창이 붙어 있을 때 영역 오른쪽
+    /// 가장자리로 보내서 대화가 움직이지 않았다, 2026-11-12). 빈 띠는 영역이 아니라 가운데에서 찾은 스크롤 상자의 가장자리라
+    /// 옆 칸이 아니다. 거기서도 안 움직이면 오른쪽 1/4, 오른쪽 가장자리(보통 스크롤 막대 자리) 순서로 넘어간다.
     private var aimPoints: [CGPoint] {
         let f = current.visibleFrame
-        return [CGPoint(x: f.midX, y: f.midY), CGPoint(x: f.maxX - f.width / 4, y: f.midY), CGPoint(x: f.maxX - 12, y: f.midY)]
+        return [spot?.point ?? CGPoint(x: f.midX, y: f.midY), CGPoint(x: f.maxX - f.width / 4, y: f.midY),
+                CGPoint(x: f.maxX - 12, y: f.midY)]
     }
 
     private var aimKey: String {
@@ -654,10 +733,13 @@ final class ScrollMode: Mode {
     private func findProbe() {
         probe = nil
         probeToken += 1
-        let token = probeToken, area = current
+        let token = probeToken
+        // 빈 띠를 찾았으면 그 스크롤 상자 안에서 찾는다(VS Code 웹뷰는 영역 요소 밖에 붙어 있다)
+        let root = spot.map { ($0.scroller, $0.scrollerFrame.intersection(current.visibleFrame)) }
+            ?? (current.ref, current.visibleFrame)
         driver.check(nil, tag: 0)
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let found = ScrollProbe.find(in: area)
+            let found = ScrollProbe.find(ref: root.0, frame: root.1)
             DispatchQueue.main.async {
                 guard let self, self.probeToken == token else { return }
                 self.probe = found
@@ -712,6 +794,12 @@ final class ScrollMode: Mode {
             return
         }
         doubtful = false
+        // 한 방향으로만 안 움직였으면 그쪽 끝에 닿은 것일 수 있다. 지점을 바꾸면 내용 위의 다음 후보로 가서 그 자리의 작은 상자가
+        // 움직이거나(Slack 은 오른쪽 끝이 직접 그린 스크롤 막대라 아예 안 움직였다, 2026-11-18 기록) 한다. 반대로 보내 보고 거기서도
+        // 안 움직일 때만 바꾼다.
+        failedDirections.insert(c.sent.dy > 0 ? 1 : -1)
+        guard failedDirections.count == 2 else { return armAimCheck() }
+        failedDirections.removeAll()
         let points = aimPoints
         guard aimIndex + 1 < points.count else {
             // 어느 지점에서도 안 움직였다: 끝에 닿았거나 표지를 믿을 수 없다. 처음 지점으로 두고 더는 보지 않는다.
@@ -723,7 +811,7 @@ final class ScrollMode: Mode {
         }
         aimIndex += 1
         scrollPoint = points[aimIndex]
-        Log.write("스크롤 지점: 두 번 확인해도 안 움직여서 다음부터 \(aimIndex)번 후보로 [\(aimKey)]")
+        Log.write("스크롤 지점: 위·아래 모두 안 움직여서 다음부터 \(aimIndex)번 후보로 [\(aimKey)]")
         findProbe()
     }
 
@@ -880,14 +968,13 @@ struct ScrollProbe {
         }
     }
 
-    static func find(in area: Element) -> ScrollProbe? {
-        if let bar = AX.element(AX.copy(area.ref, kAXVerticalScrollBarAttribute)) { return ScrollProbe(bar: bar, items: []) }
-        let f = area.visibleFrame
+    static func find(ref: AXUIElement, frame f: CGRect) -> ScrollProbe? {
+        if let bar = AX.element(AX.copy(ref, kAXVerticalScrollBarAttribute)) { return ScrollProbe(bar: bar, items: []) }
         let bands: [ClosedRange<CGFloat>] = [0.25...0.45, 0.45...0.65, 0.65...0.85].map {
             (f.minY + f.height * $0.lowerBound)...(f.minY + f.height * $0.upperBound)
         }
         var picked: [Int: AXUIElement] = [:]
-        var queue = AX.elements(AX.copy(area.ref, kAXChildrenAttribute))
+        var queue = AX.elements(AX.copy(ref, kAXChildrenAttribute))
         var seen = 0
         while !queue.isEmpty, seen < 600, picked.count < bands.count {
             let e = queue.removeFirst()

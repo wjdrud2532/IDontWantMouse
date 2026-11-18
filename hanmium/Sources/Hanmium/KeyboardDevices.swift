@@ -332,10 +332,23 @@ final class KeyboardDevices: ObservableObject {
             guard let refcon else { return }
             Unmanaged<KeyboardDevices>.fromOpaque(refcon).takeUnretainedValue().changed()
         }
+        // 떨어진 키보드에서 누르고 있던 키는 떼기가 오지 않으므로 뗀 것으로 친다(KeyboardTap.keyboardGone)
+        let gone: IOServiceMatchingCallback = { refcon, iterator in
+            var ids: [UInt64] = []
+            while case let s = IOIteratorNext(iterator), s != 0 {
+                var id: UInt64 = 0
+                IORegistryEntryGetRegistryEntryID(s, &id)
+                ids.append(id)
+                IOObjectRelease(s)
+            }
+            guard let refcon else { return }
+            for id in ids { KeyboardTap.shared.keyboardGone(service: id) }
+            Unmanaged<KeyboardDevices>.fromOpaque(refcon).takeUnretainedValue().changed()
+        }
         let me = Unmanaged.passUnretained(self).toOpaque()
-        for type in [kIOFirstMatchNotification, kIOTerminatedNotification] {
+        for (type, cb) in [(kIOFirstMatchNotification, callback), (kIOTerminatedNotification, gone)] {
             var it: io_iterator_t = 0
-            IOServiceAddMatchingNotification(port, type, IOServiceMatching("IOHIDEventService"), callback, me, &it)
+            IOServiceAddMatchingNotification(port, type, IOServiceMatching("IOHIDEventService"), cb, me, &it)
             while case let s = IOIteratorNext(it), s != 0 { IOObjectRelease(s) }
             iterators.append(it)
         }

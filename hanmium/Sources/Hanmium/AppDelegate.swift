@@ -348,6 +348,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             Log.write("\(previous ? "앞" : "뒤") 탭 (라벨) [\(NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "?")]")
             self?.passThrough(key: previous ? 33 : 30, flags: [.maskCommand, .maskShift], then: .labels)
         }
+        // ⌘ 단축키(⌘W 탭 닫기 등)는 앱으로. 스크롤 흐름 중(스크롤 모드의 f 로 띄운 라벨)이면 스크롤 모드로 돌아가고, 아니면 끝.
+        mode.onPassThrough = { [weak self] event in
+            guard let self else { return }
+            let flags = CGEventFlags(rawValue: UInt64(event.modifierFlags.intersection([.command, .control, .option, .shift]).rawValue))
+            Log.write("라벨 모드에서 ⌘ 단축키를 앱으로 [\(NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "?")]")
+            passThrough(key: event.keyCode, flags: flags, then: scrollSession ? .scroll : nil)
+        }
+        // Shift + 라벨: 새 탭으로 열고 그 탭으로 갔다. 새 페이지에 스크롤 모드를 연다(늦게 그려지는 페이지는 스크롤 모드가
+        // 알아차리고 다시 연다: ScrollMode.onStale).
+        mode.onNewTab = { [weak self] in
+            guard let self else { return }
+            Log.write("새 탭으로 열고 스크롤 모드 [\(NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "?")]")
+            scrollSession = true
+            focusBefore = nil
+            reopenScroll(after: 0.4)
+        }
         install(mode, kind)
         Timing.detail("창 띄움")
     }
@@ -457,9 +473,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// afterShiftUp: 누른 Shift 를 뗀 뒤에 보낸다(Shift+h·l). 아직 누르고 있으면 앱이 ⌘[ 를 ⌘⇧[(앞 탭)처럼,
     /// ⌃- 를 ⌃⇧-(앞으로)처럼 받을 수 있다. 0.6초 넘게 누르고 있으면 그냥 보낸다.
     /// then: 보낸 뒤 다시 열 모드. 스크롤 모드는 흐름(이어 쓰기)대로, 라벨 모드는 바뀐 화면에 라벨을 다시 띄운다.
-    private func passThrough(key: UInt16, flags: CGEventFlags, afterShiftUp: Bool = false, then: ModeKind = .scroll) {
+    /// then 이 nil 이면 보내기만 하고 끝낸다(라벨 모드의 ⌘W 등).
+    private func passThrough(key: UInt16, flags: CGEventFlags, afterShiftUp: Bool = false, then: ModeKind? = .scroll) {
         focusBefore = Self.focusedElement()
         replace(current)
+        if then == nil { scrollSession = false }
         func post(_ waited: Int) {
             if afterShiftUp, waited < 30, CGEventSource.flagsState(.hidSystemState).contains(.maskShift) {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) { post(waited + 1) }
@@ -476,7 +494,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     guard let self, current == nil, !building else { return }
                     open(.labels)
                 }
-            } else {
+            } else if then == .scroll {
                 reopenScroll(after: 0.15, unlessTyping: true)
             }
         }
@@ -676,6 +694,23 @@ enum Dump {
             let f = e.visibleFrame
             let role = e.role.padding(toLength: 16, withPad: " ", startingAt: 0)
             print("  \(label.uppercased())  \(role) (\(Int(f.minX)),\(Int(f.minY)) \(Int(f.width))x\(Int(f.height)))  \(e.summary)")
+        }
+        // 겹친 라벨 펼치기(LabelLayout): 화면마다 그릴 때와 같은 계산
+        for (n, screen) in NSScreen.screens.enumerated() {
+            let rect = Screens.axFrame(screen)
+            // 처음 한 번은 글꼴·설정을 읽느라 느리다(앱에서는 띄울 때 이미 읽혀 있다): 두 번째 것을 잰다
+            _ = ClickMode.placeLabels(targets: click.elements, labels: labels, typed: "", numbers: [], in: rect, spread: true)
+            let t1 = CACurrentMediaTime()
+            let placed = ClickMode.placeLabels(targets: click.elements, labels: labels, typed: "", numbers: [], in: rect,
+                                               spread: true)
+            let layoutMs = (CACurrentMediaTime() - t1) * 1000
+            guard !placed.indices.isEmpty else { continue }
+            print(String(format: "라벨 펼치기 [화면 %d]: 라벨 %d개 · 글자를 가리던 것 %d개 · 옮긴 것 %d개 · 빈 자리 없어 그대로 %d개 · %.1fms",
+                         n + 1, placed.indices.count, placed.result.crowded, placed.result.moved, placed.result.stuck, layoutMs))
+            for (index, line) in placed.result.leaders {
+                let f = placed.result.frames[index]
+                print("    \(labels[placed.indices[index]].uppercased())  → (\(Int(f.minX)),\(Int(f.minY)))  선 (\(Int(line.from.x)),\(Int(line.from.y)))–(\(Int(line.to.x)),\(Int(line.to.y)))")
+            }
         }
 
         let scroll = TreeBuilder.forFrontmost(running).scrollSnapshot()

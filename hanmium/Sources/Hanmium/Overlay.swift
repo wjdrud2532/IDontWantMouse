@@ -313,22 +313,48 @@ enum Draw {
     /// nil 이 아니면 그리지 않고 유리 라벨 자리만 모은다 (GPU 로 한꺼번에 그리기 전에)
     static var collecting: [(rect: CGRect, forceDark: Bool)]?
 
+    /// 라벨 글자 둘레 여백. 유리 라벨은 알약 모양이라 양옆을 더 띄운다.
+    private static func pillPad(_ font: NSFont) -> CGSize {
+        let k = font.pointSize / Draw.font.pointSize
+        return theme.glass == nil ? CGSize(width: 4 * k, height: 1 * k) : CGSize(width: 6 * k, height: 2 * k)
+    }
+
+    /// 글자 크기 재기(라벨마다 재면 100개에 몇 ms 든다). 고정폭 글꼴이면 글자 수만 같으면 크기가 같다.
+    private static var textSizes: [String: CGSize] = [:]
+    static func textSize(_ text: String, font: NSFont) -> CGSize {
+        let key = "\(font.fontName)|\(font.pointSize)|" + (font.isFixedPitch ? "#\(text.count)" : text)
+        if let s = textSizes[key] { return s }
+        let s = NSAttributedString(string: text, attributes: [.font: font]).size()
+        if textSizes.count > 1000 { textSizes.removeAll() }
+        textSizes[key] = s
+        return s
+    }
+
+    /// center 를 중심으로 둔 라벨 자리. 화면(bounds) 밖으로 나가지 않게 민다.
+    static func pillFrame(_ text: String, center: CGPoint, within bounds: CGRect, font: NSFont = Draw.font) -> CGRect {
+        let size = textSize(text, font: font)
+        let pad = pillPad(font)
+        var r = CGRect(x: center.x - size.width / 2 - pad.width, y: center.y - size.height / 2 - pad.height,
+                       width: size.width + pad.width * 2, height: size.height + pad.height * 2)
+        r.origin.x = min(max(r.minX, bounds.minX), bounds.maxX - r.width)
+        r.origin.y = min(max(r.minY, bounds.minY), bounds.maxY - r.height)
+        return r
+    }
+
     /// center 를 중심으로 라벨을 그리되 화면 밖으로 나가지 않게 민다. 앞 typedCount 글자는 흐리게.
     static func pill(_ text: String, typedCount: Int = 0, center: CGPoint, within bounds: CGRect,
                      font: NSFont = Draw.font) {
+        pill(text, typedCount: typedCount, frame: pillFrame(text, center: center, within: bounds, font: font), font: font)
+    }
+
+    /// 라벨 자리(pillFrame, 또는 LabelLayout 이 옮긴 자리)에 라벨을 그린다
+    static func pill(_ text: String, typedCount: Int = 0, frame r: CGRect, font: NSFont = Draw.font) {
         let theme = theme
         let s = NSMutableAttributedString(string: text, attributes: [.font: font, .foregroundColor: theme.text])
         if typedCount > 0 {
             s.addAttribute(.foregroundColor, value: theme.typed, range: NSRange(location: 0, length: typedCount))
         }
-        // 유리 라벨은 알약 모양이라 양옆을 더 띄운다
-        let k = font.pointSize / Draw.font.pointSize
-        let pad = theme.glass == nil ? CGSize(width: 4 * k, height: 1 * k) : CGSize(width: 6 * k, height: 2 * k)
-        let size = s.size()
-        var r = CGRect(x: center.x - size.width / 2 - pad.width, y: center.y - size.height / 2 - pad.height,
-                       width: size.width + pad.width * 2, height: size.height + pad.height * 2)
-        r.origin.x = min(max(r.minX, bounds.minX), bounds.maxX - r.width)
-        r.origin.y = min(max(r.minY, bounds.minY), bounds.maxY - r.height)
+        let pad = pillPad(font)
         if collecting != nil {
             if let glass = theme.glass { collecting?.append((r, glass == .dark)) }
             return
@@ -360,6 +386,41 @@ enum Draw {
             path.stroke()
         }
         s.draw(at: CGPoint(x: r.minX + pad.width, y: r.minY + pad.height))
+    }
+
+    /// 옮긴 라벨(LabelLayout)과 그 대상을 잇는 선. 어느 바탕에서도 보이게 반대 밝기의 테두리를 깔고 그 위에 라벨 글자색으로
+    /// 긋는다. 대상 쪽 끝에는 작은 점.
+    static func leader(from a: CGPoint, to b: CGPoint) {
+        guard collecting == nil else { return }
+        let ink = theme.text.usingColorSpace(.sRGB) ?? .black
+        let light = ink.redComponent * 0.3 + ink.greenComponent * 0.59 + ink.blueComponent * 0.11 > 0.5
+        let halo = light ? NSColor(white: 0, alpha: 0.55) : NSColor(white: 1, alpha: 0.75)
+        let line = NSBezierPath()
+        line.move(to: a)
+        line.line(to: b)
+        line.lineCapStyle = .round
+        line.lineWidth = 3
+        halo.setStroke()
+        line.stroke()
+        line.lineWidth = 1
+        ink.withAlphaComponent(0.85).setStroke()
+        line.stroke()
+        let dot = NSBezierPath(ovalIn: CGRect(x: b.x - 2.5, y: b.y - 2.5, width: 5, height: 5))
+        halo.setFill()
+        dot.fill()
+        ink.setFill()
+        NSBezierPath(ovalIn: CGRect(x: b.x - 1.5, y: b.y - 1.5, width: 3, height: 3)).fill()
+    }
+
+    /// 스크롤 영역 번호가 차지할 자리 (라벨을 옮길 때 피한다)
+    static func numberBadgeFrame(_ text: String, center: CGPoint, within bounds: CGRect) -> CGRect {
+        let size = NSAttributedString(string: text, attributes: [.font: numberFont]).size()
+        let h = size.height + 6
+        var r = CGRect(x: center.x - max(h, size.width + 12) / 2, y: center.y - h / 2,
+                       width: max(h, size.width + 12), height: h)
+        r.origin.x = min(max(r.minX, bounds.minX), bounds.maxX - r.width)
+        r.origin.y = min(max(r.minY, bounds.minY), bounds.maxY - r.height)
+        return r
     }
 
     /// 스크롤 영역(창) 번호. 라벨(유리·테마 색)과 헷갈리지 않게 진한 주황 바탕에 흰 굵은 숫자로 칠한다.
@@ -535,14 +596,17 @@ enum Draw {
     /// 테두리 가까이에 있는 고르지 않은 영역 유리판: 영역에서 테두리 모양(hole)을 뺀 유리를 지금 화면으로 굴절시킨다.
     /// 테두리가 빠져나간 자리에는 그 모양대로 유리가 차오르고, 들어가는 영역은 그 모양대로 파이며, 멈춘 뒤에도
     /// 테두리 둘레는 휜 채로 남는다. GPU 를 못 쓰거나 화면 사진이 없으면 nil (그때는 glassArea 로 그린다).
+    /// refraction: 휘는 세기 배율(0~1). 테두리가 움직이는 동안은 0 에 가깝다(DropletMotion.refraction).
     static func carvedGlassArea(_ rect: CGRect, hole: CGRect, holeRadius: CGFloat, color: NSColor,
-                                fillOpacity: CGFloat) -> (frame: CGRect, image: CGImage)? {
+                                fillOpacity: CGFloat, refraction f: CGFloat = 1) -> (frame: CGRect, image: CGImage)? {
         guard collecting == nil else { return nil }
         let glass = slabGlass(for: rect)
+        // 영역 전체(dome)면 thickness·power 가 가로·세로 세기, 아니면 power 는 지수라 그대로 둔다
         guard let image = glassSource?.carvedSlab(rect, cornerRadius: areaCornerRadius, hole: hole, holeRadius: holeRadius,
-                                                  bezel: glass.bezel, thickness: glass.thickness, power: glass.power,
+                                                  bezel: glass.bezel, thickness: glass.thickness * f,
+                                                  power: glass.dome ? glass.power * f : glass.power,
                                                   rim: glass.rim, dome: glass.dome, holeBezel: min(holeBand, glass.bezel),
-                                                  holeThickness: min(holeBand, glass.bezel) * 0.6 * Config.slabRefraction,
+                                                  holeThickness: min(holeBand, glass.bezel) * 0.6 * Config.slabRefraction * f,
                                                   tint: color, tintAlpha: fillOpacity, specular: 0.6).first ?? nil
         else { return nil }
         return (rect, image)
@@ -565,7 +629,7 @@ enum Draw {
     /// 판은 화면보다 넓게 잡아 화면 가장자리는 휘지 않는다.
     /// 영역 유리판(slabs) 자리는 빼고, 띠가 생길 수 있는 테두리 둘레 네 줄만 GPU 로 그린다(hole 안쪽은 비어 있다).
     static func carvedBackground(_ screen: CGRect, hole: CGRect, holeRadius: CGFloat,
-                                 excluding slabs: [CGRect]) -> [(frame: CGRect, image: CGImage)] {
+                                 excluding slabs: [CGRect], refraction f: CGFloat = 1) -> [(frame: CGRect, image: CGImage)] {
         guard collecting == nil, let glassSource else { return [] }
         let band = holeBand, s = glassSource.snapshot.scale
         // 띠 이음매가 보이지 않게 화면 픽셀에 맞춘다
@@ -596,7 +660,7 @@ enum Draw {
         // 영역 유리판 자리는 GPU 에서 비운다(CG 로 잘라 내면 큰 테두리에서 4ms 더 걸렸다)
         let pane = screen.insetBy(dx: -band - 30, dy: -band - 30)
         let images = glassSource.carvedSlab(pane, cornerRadius: 0, hole: hole, holeRadius: holeRadius, bezel: band,
-                                            thickness: band * 0.6 * Config.slabRefraction, power: 3, rim: min(24, band),
+                                            thickness: band * 0.6 * Config.slabRefraction * f, power: 3, rim: min(24, band),
                                             tint: .black, tintAlpha: 0, saturation: 1, specular: 0, parts: parts,
                                             cuts: Array(slabs.filter { $0.intersects(outer) }.prefix(64)),
                                             cutRadius: areaCornerRadius)

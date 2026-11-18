@@ -81,12 +81,24 @@ final class DropletMotion {
         return min(1, level, moveTime / (0.1 * time))
     }
 
+    /// 0~1. 고르지 않은 영역 유리판·테두리 둘레를 얼마나 휘게 그릴지. 움직이는 동안은 0 이라 테두리가 파고 지나가는 경계에서
+    /// 휜 유리판 속 내용과 살아 있는 화면이 어긋나 보이지 않고(2026-11-18 사용자: 글자가 끊기고 두 번 보였다), 멈추면서
+    /// activity 처럼 서서히 1 로 돌아온다. 옮기기 시작할 때는 0.04초 만에 0 으로.
+    var refraction: CGFloat {
+        guard !isSettled else { return 1 }
+        let level = phase == 2 ? edges.map { max(abs($0.target - $0.x) / 24, abs($0.v) * time / 400) }.max() ?? 0 : 1
+        return 1 - min(1, level, moveTime / (0.04 * time))
+    }
+
     func move(to r: CGRect) {
         target = r
         moveTime = 0
         switch style {
         case .stretch:
-            aim(r, lead: 420, trail: 120)
+            // 앞 변은 단단하게(덜 출렁여 목표를 넘지 않게), 뒤 변도 0.2초 안에 따라오게. 예전 값(앞 420·0.62, 뒤 120·0.9)은
+            // 뒤 변이 0.5초 가까이 끌려오며 큰 둥근 모서리가 옆 영역을 쓸고 갔고, 앞 변은 82px 넘어 창 밖까지 나갔다(2026-11-18).
+            // 같은 식 시뮬레이션: 영역 1(232×687) → 2(1109×744)에서 3px 안 0.17초·멈춤 0.25초·넘침 0, 나란한 칸 사이는 52px 늘어남.
+            aim(r, lead: 3000, trail: 1800, leadRatio: 0.9, trailRatio: 1)
         case .hop:
             phase = 0
             phaseTime = 0
@@ -111,7 +123,7 @@ final class DropletMotion {
         if phase == 0, phaseTime > 0.16 * time || max(r.width, r.height) < Self.droplet * 1.15 {
             phase = 1
             phaseTime = 0
-            aim(drop(at: CGPoint(x: target.midX, y: target.midY)), lead: 300, trail: 110)
+            aim(drop(at: CGPoint(x: target.midX, y: target.midY)), lead: 300, trail: 110, leadRatio: 0.62, trailRatio: 0.9)
         } else if phase == 1, hypot(r.midX - target.midX, r.midY - target.midY) < 14 || phaseTime > 0.9 * time {
             phase = 2
             aim(target, stiffness: 260, ratio: 0.5)
@@ -119,11 +131,11 @@ final class DropletMotion {
     }
 
     /// 앞서가는 변(움직이는 쪽)은 빠르고 단단하게, 뒤따르는 변은 느리게 → 가는 동안 늘어난다
-    private func aim(_ r: CGRect, lead: CGFloat, trail: CGFloat) {
+    private func aim(_ r: CGRect, lead: CGFloat, trail: CGFloat, leadRatio: CGFloat, trailRatio: CGFloat) {
         let t = [r.minX, r.minY, r.maxX, r.maxY]
         for i in 0..<4 {
             let leading = i < 2 ? t[i] < edges[i].x : t[i] > edges[i].x
-            edges[i].set(t[i], stiffness: (leading ? lead : trail) / (time * time), ratio: leading ? 0.62 : 0.9)
+            edges[i].set(t[i], stiffness: (leading ? lead : trail) / (time * time), ratio: leading ? leadRatio : trailRatio)
         }
     }
 

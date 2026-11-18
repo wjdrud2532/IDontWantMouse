@@ -2,10 +2,11 @@ import AppKit
 
 /// 라벨을 입력하거나(labels) 텍스트로 검색해서(search) 요소를 골라 클릭한다.
 ///
-/// 라벨 모드: 라벨 입력 → 왼쪽 클릭. 마지막 글자를 Shift·Cmd 와 함께 → Cmd-클릭(새 탭), Control → 오른쪽 클릭
-///           (macOS 의 Control-클릭), Option → 더블클릭. Backspace 로 지우기, '/' 로 검색 전환, 'j'·'k' 로 스크롤 모드(onScroll).
+/// 라벨 모드: 라벨 입력 → 왼쪽 클릭. 마지막 글자를 Shift 와 함께 → 새 탭으로 열고 그 탭으로 가서 스크롤 모드(onNewTab),
+///           Control → 오른쪽 클릭(macOS 의 Control-클릭), Option → 더블클릭. ⌘ 단축키(⌘W 등)는 앱으로 넘긴다(onPassThrough).
+///           Backspace 로 지우기, '/' 로 검색 전환, 'j'·'k' 로 스크롤 모드(onScroll).
 /// 검색 모드: 제목·설명·값으로 찾기. Tab/↓ 다음, Shift-Tab/↑ 이전, Return 클릭
-///           (Shift·Cmd-Return 새 탭, Control-Return 오른쪽, Option-Return 더블클릭).
+///           (Shift·Cmd-Return 새 탭으로 가서 스크롤 모드, Control-Return 오른쪽, Option-Return 더블클릭).
 final class ClickMode: NSObject, Mode, NSTextFieldDelegate {
     enum Kind { case labels, search }
 
@@ -18,6 +19,10 @@ final class ClickMode: NSObject, Mode, NSTextFieldDelegate {
     var onHistory: ((Bool) -> Void)?
     /// Shift + 스크롤 키(기본 j·k): 앞 탭(true)·뒤 탭 — 스크롤 모드와 같다
     var onTab: ((Bool) -> Void)?
+    /// ⌘ 단축키(⌘W 탭 닫기 등): 라벨 창이 키를 쥐고 있어 앱에 가지 않으므로 넘긴다
+    var onPassThrough: ((NSEvent) -> Void)?
+    /// Shift 로 새 탭을 열었다(누른 뒤): 그 탭으로 갔으니 스크롤 모드를 연다
+    var onNewTab: (() -> Void)?
     /// 스크롤 영역 번호를 그릴 자리(ScrollMode.numberSpots). 뒤에서 스크롤 영역을 찾은 뒤에 채운다.
     private var scrollNumbers: [CGPoint] = []
     /// 스크롤 모드가 뜨기를 기다리는 중: 보이지 않게 하고 키 포커스만 쥐고 있다(hideForHandoff)
@@ -74,13 +79,48 @@ final class ClickMode: NSObject, Mode, NSTextFieldDelegate {
 
     // MARK: 그리기
 
+    /// 이 화면(rect)에 그릴 라벨들의 자리. indices 는 targets 의 번호, result.frames 는 그 순서의 라벨 자리.
+    /// spread 가 꺼져 있거나 글자를 가릴 만큼 겹친 라벨이 없으면 모두 대상 가운데(예전과 같은 자리)다.
+    static func placeLabels(targets: [Element], labels: [String], typed: String, numbers: [CGPoint], in rect: CGRect,
+                            spread: Bool) -> (indices: [Int], result: LabelLayout.Result) {
+        var indices: [Int] = []
+        var items: [LabelLayout.Item] = []
+        for (i, t) in targets.enumerated() where labels[i].hasPrefix(typed) {
+            let p = t.labelPoint
+            guard rect.contains(p) else { continue }
+            indices.append(i)
+            items.append(LabelLayout.Item(frame: Draw.pillFrame(labels[i].uppercased(), center: p, within: rect),
+                                          anchor: p, target: t.visibleFrame))
+        }
+        guard spread else {
+            return (indices, LabelLayout.Result(frames: items.map(\.frame), leaders: [], crowded: 0, stuck: 0))
+        }
+        let obstacles = numbers.enumerated().filter { rect.contains($0.element) }.map {
+            Draw.numberBadgeFrame("\($0.offset + 1)", center: $0.element, within: rect)
+        }
+        return (indices, LabelLayout.place(items, obstacles: obstacles, bounds: rect))
+    }
+
+    /// 처음 그릴 때 한 번, 라벨을 펼쳤으면 로그에 남긴다
+    private var spreadNoted = false
+    private func noteSpread(_ r: LabelLayout.Result) {
+        guard !spreadNoted, typed.isEmpty, Draw.collecting == nil else { return }
+        spreadNoted = true
+        guard r.crowded > 0 else { return }
+        Log.write("라벨 펼치기: 글자를 가리던 라벨 \(r.crowded)개 중 \(r.moved)개를 옮김"
+                  + (r.stuck > 0 ? ", 빈 자리가 없어 \(r.stuck)개는 가운데 그대로" : ""))
+    }
+
     private func paint(_ rect: CGRect) {
         switch kind {
         case .labels:
-            for (i, t) in targets.enumerated() where labels[i].hasPrefix(typed) {
-                let p = t.labelPoint
-                guard rect.contains(p) else { continue }
-                Draw.pill(labels[i].uppercased(), typedCount: typed.count, center: p, within: rect)
+            let placed = Self.placeLabels(targets: targets, labels: labels, typed: typed, numbers: scrollNumbers,
+                                          in: rect, spread: Config.labelSpread)
+            noteSpread(placed.result)
+            // 선을 먼저 그어 라벨 아래로 가게 한다
+            for (_, line) in placed.result.leaders { Draw.leader(from: line.from, to: line.to) }
+            for (n, i) in placed.indices.enumerated() {
+                Draw.pill(labels[i].uppercased(), typedCount: typed.count, frame: placed.result.frames[n])
             }
             for (i, p) in scrollNumbers.enumerated() where rect.contains(p) {
                 Draw.numberBadge("\(i + 1)", center: p, within: rect)
@@ -112,6 +152,11 @@ final class ClickMode: NSObject, Mode, NSTextFieldDelegate {
             return
         default:
             break
+        }
+        // ⌘ 단축키는 라벨 글자가 아니라 앱 것이다(⌘W 로 탭 닫기 등)
+        if event.modifierFlags.contains(.command), let onPassThrough {
+            onPassThrough(event)
+            return
         }
         guard let c = KeyTranslator.character(for: event.keyCode) else { return }
         if c == Config.labelToSearchKey {
@@ -167,14 +212,22 @@ final class ClickMode: NSObject, Mode, NSTextFieldDelegate {
             return
         }
         let point = target.clickPoint
-        // Shift 는 새 탭(Vimium 의 Shift 처럼). 전에는 오른쪽 클릭이었다(2026-11-16 바꿈): 오른쪽 클릭은 macOS 처럼 Control.
+        // Shift 는 새 탭으로 열고 그 탭으로 간다(⌘⇧-클릭: 브라우저는 새 탭을 앞에 연다). 뒤에 열면 그 탭으로 넘어갈 길이 없다.
+        // 오른쪽 클릭은 macOS 처럼 Control. (검색 모드의 ⌘-Return 도 새 탭.)
         let button: Mouse.Button = modifiers.contains(.control) ? .right : .left
-        let flags: CGEventFlags = button == .left && !modifiers.intersection([.shift, .command]).isEmpty ? .maskCommand : []
+        let newTab = button == .left && !modifiers.intersection([.shift, .command]).isEmpty
+        let flags: CGEventFlags = newTab ? [.maskCommand, .maskShift] : []
         let count = modifiers.contains(.option) ? 2 : 1
+        let onNewTab = newTab ? self.onNewTab : nil
+        let app = NSWorkspace.shared.frontmostApplication
+        let label = "\(target.role) \(Int(point.x)),\(Int(point.y))"
         stop()
         // 오버레이가 사라진 뒤에 클릭해야 포커스가 꼬이지 않는다
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) {
-            Mouse.click(at: point, button: button, flags: flags, count: count)
+            ClickWatch.around(app: app, label: label) {
+                Mouse.click(at: point, button: button, flags: flags, count: count)
+                onNewTab?()
+            }
         }
     }
 

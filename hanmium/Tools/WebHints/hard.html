@@ -1,0 +1,32 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Hanmium web hints</title>
+<!-- Tools/web-hints.sh 가 이 페이지에서 Chrome 페이지 대상 찾기(ChromeJS)를 시험한다. 각 경우의 기대는 web-hints.sh 에. -->
+<style>
+body{font:14px sans-serif;margin:0;padding-top:50px}
+header{position:fixed;top:0;left:0;right:0;height:40px;background:#eee;z-index:5}
+.skip{position:absolute;clip:rect(1px,1px,1px,1px);width:1px;height:1px;overflow:hidden}
+table{border-collapse:collapse;width:700px} td{border:1px solid #ccc;height:24px}
+.ov{position:relative;display:inline-block;padding:6px 14px;background:#ddd}
+.ov input{position:absolute;inset:0;opacity:0;margin:0;width:100%;height:100%}
+.card{width:220px;height:120px;background:#cde;cursor:pointer;margin:8px;display:inline-block;vertical-align:top}
+.scroll{height:60px;overflow:auto;width:300px;border:1px solid #999}
+.hoverbar{opacity:0}
+</style></head><body>
+<header><a href="#h1" id="hdr">Header link</a> <button id="hb">Header button</button></header>
+<a class="skip" href="#main" id="skip">Skip to content</a>
+<table><tr><td tabindex="0" id="cell" class="focusable-grid-cell"><button id="expand" style="width:80px">Expand</button></td></tr>
+<tr><td tabindex="-1" id="cell2">plain cell</td></tr></table>
+<p><span class="ov" id="ovwrap">Menu<input type="checkbox" id="ovcb"></span>
+<a href="#x" id="linkbtn" style="display:inline-block;width:300px;padding:10px;background:#ffd">Card link <button id="inner">Bookmark</button></a>
+<a href="#y" id="samelink"><button id="samebtn">Same box</button></a></p>
+<div class="card" id="card1">Card one (pointer only)</div><div class="card" id="card2"><a href="#c2" id="c2link">Card two link</a></div>
+<p><a href="#contents" style="display:contents" id="dc"><span style="display:inline-block;padding:8px;background:#dfd">Display contents link</span></a>
+<span class="btn-wrap" id="spanbtn"><a href="#s" id="spanlink">Inside span.btn</a></span>
+<div class="hoverbar" id="hoverbar"><button id="hidbtn">Hidden by opacity</button></div></p>
+<div class="scroll" id="sc"><a href="#a1" id="s1">s1</a><br><a href="#a2">s2</a><br><a href="#a3">s3</a><br><a href="#a4">s4</a><br><a href="#a5" id="s5">s5 scrolled out</a><br><a href="#a6">s6</a></div>
+<p><a href="#ml" id="multiline" style="display:inline-block;width:0"></a>A long paragraph with <a href="#wrap" id="wrap">a link that wraps across two lines in a narrow column of text here</a> end.</p>
+<div style="width:200px"><a href="#w2" id="wrap2">a link that wraps across two lines in a narrow column</a></div>
+<iframe id="same" style="width:300px;height:60px" srcdoc="<a href='#in' id='inframe'>Same-origin iframe link</a>"></iframe>
+<div id="host"></div>
+<div id="g"><a href="#g1" id="glink"><br><h3 style="margin:24px 0 0">Result title</h3><div style="position:absolute;margin-top:-50px">site.example › path</div></a></div>
+<script>document.getElementById('host').attachShadow({mode:'open'}).innerHTML='<button id="shadowbtn">Shadow button</button>';</script>
+</body></html>

@@ -58,6 +58,8 @@ final class TreeBuilder {
     private var skipWebArea = false
     /// 웹 영역 검색 결과 중 웹 영역 맨 위 높이 1px 로 눌린 것 수(ChromeJS 설명의 Chrome 위치 버그 표시)
     private var squashedInWeb = 0
+    /// 지금 웹 영역 안을 훑는 중(그 안에서 찾은 대상에 fromWeb 을 단다)
+    private var inWebArea = 0
     private var seenFrames = Set<FrameKey>()
     private(set) var visited = 0
     private let maxVisited = 6000
@@ -116,10 +118,9 @@ final class TreeBuilder {
             profile.mark("웹 영역 찾기")
             // 접근성 위치가 깨진 사이트이거나(ChromeJS) 웹 영역이 아직 없으면 페이지를 훑지 않고 페이지에 묻기를 처음부터 함께 돌린다
             var web: (ref: AXUIElement?, frame: CGRect, host: String?)?
-            var pageTargets: Result<[ChromeJS.Target], ChromeJS.Failure>?
+            var pageTargets: Result<ChromeJS.Page, ChromeJS.Failure>?
             let pageQuery = DispatchGroup()
-            // 페이지에는 늘 같이 묻는다(창 훑기와 동시라 거의 더 걸리지 않는다): 클릭 처리기만 단 카드처럼 접근성 검색에 안 걸리는
-            // 대상을 더하고, 위치가 깨진 페이지면 페이지 것을 쓴다
+            // 페이지에는 늘 같이 묻는다(창 훑기와 동시라 거의 더 걸리지 않는다). 페이지 안의 대상은 페이지 것을 쓴다(ChromeJS 설명).
             if let place, place.frame.width > 50, place.frame.height > 50 {
                 let frame = place.frame
                 web = (place.web, frame, place.web.flatMap(AXEnabler.host(of:)))
@@ -138,47 +139,49 @@ final class TreeBuilder {
             profile.mark("창 훑기")
             // 키 창 위에 떠 있는 같은 앱 창(Outlook 미리 알림 같은 패널)은 키 창이 아니라서 위에서 빠진다.
             // 뒤에서 앞 순서로, 가려진 대상은 빼고 그 창을 훑는다.
+            var above: [CGRect] = []
             for front in windowsAbove(window) {
                 targets.removeAll { front.frame.contains(CGPoint(x: $0.frame.midX, y: $0.frame.midY)) }
+                above.append(front.frame)
                 walk(front.ref, clip: screenBounds, depth: 0, owner: nil)
             }
             profile.mark("위에 뜬 창 훑기")
-            // Chrome 이 페이지 요소 위치를 잘못 줘서(ChromeJS 설명) 페이지 링크를 하나도 못 찾았거나, 일부가 웹 영역 맨 위 1px 로
-            // 눌려 있으면(위쪽 링크 몇 개만 맞고 나머지 카드가 빠진다: 2026-11-16 공연장 사이트) 페이지 것을 쓴다. 아니면 접근성
-            // 대상은 그대로 두고, 페이지에서 찾은 것 중 겹치지 않는 것(클릭 처리기만 단 카드 등)만 더한다.
+            // 페이지 안의 대상은 페이지에 직접 물은 것(Vimium 규칙)으로 바꾼다. 페이지 스크립트가 들여다볼 수 없는 다른 출처
+            // iframe 안의 것만 접근성 것을 둔다. 페이지에 묻지 못했거나(Apple Events 의 JavaScript 꺼짐, chrome:// 페이지 등)
+            // 하나도 못 찾았으면 접근성 것 그대로.
             if let web, let w {
                 pageQuery.wait()
+                var pageNote = ""
                 let broken = skipWebArea || squashedInWeb >= 2 || !targets.contains(where: { $0.role == "AXLink" })
                 switch pageTargets ?? .failure(.failed("묻지 않음")) {
-                case .success(let found) where broken:
-                    let webFrame = web.frame
-                    targets.removeAll { webFrame.contains(CGPoint(x: $0.frame.midX, y: $0.frame.midY)) }
-                    targets += found.map { Element.region($0.rect, in: w, role: $0.role, title: $0.title) }.filter(\.isVisible)
-                    if !skipWebArea, let host = web.host, found.contains(where: { $0.role == "AXLink" }) {
+                case .success(let page) where !page.targets.isEmpty:
+                    let frames = page.foreignFrames
+                    let before = targets.count
+                    targets.removeAll { t in
+                        guard t.fromWeb else { return false }
+                        let c = CGPoint(x: t.visibleFrame.midX, y: t.visibleFrame.midY)
+                        return t.visibleFrame.height <= 1.5 || !frames.contains { $0.contains(c) }
+                    }
+                    let found = page.targets.map { t -> Element in
+                        let e = Element.region(t.rect, in: w, role: t.role, title: t.title)
+                        e.pagePoint = t.point
+                        return e
+                    }.filter { e in e.isVisible && !above.contains { $0.contains(e.clickPoint) } }
+                    targets += found
+                    pageNote = "(페이지 \(page.milliseconds)ms·요소 \(page.scanned)개 → 대상 \(found.count)개, 접근성 \(before - (targets.count - found.count))개 버림, 다른 출처 iframe \(frames.count)개)"
+                    if !skipWebArea, squashedInWeb >= 2, let host = web.host {
+                        // 다음부터는 접근성으로 이 페이지를 훑지 않는다(어차피 버린다)
                         AXEnabler.brokenHosts.insert(host)
-                        Log.write("Chrome: \(host) 는 접근성 위치가 깨져(맨 위 1px \(squashedInWeb)개) 페이지에 직접 물음 → 대상 \(found.count)개 (다음부터 바로 묻는다)")
+                        Log.write("Chrome: \(host) 는 접근성 위치가 깨져(맨 위 1px \(squashedInWeb)개) 다음부터 접근성으로 훑지 않음")
                     }
-                case .success(let found):
-                    let webFrame = web.frame
-                    let inWeb = targets.filter { webFrame.intersects($0.visibleFrame) }
-                    // 이미 찾은 것과 같은 것은 뺀다: 가운데가 이미 찾은 대상 안이거나, 이미 찾은 것이 거의 다 덮으면. (안에 링크·단추가
-                    // 든 상자는 페이지 쪽에서 이미 뺐다. 위에 떠 있는 머리글 단추가 카드 위쪽에 걸쳐도 카드는 남긴다.)
-                    let extra = found.filter { t in
-                        let c = CGPoint(x: t.rect.midX, y: t.rect.midY)
-                        let area = t.rect.width * t.rect.height
-                        return !inWeb.contains { a in
-                            if a.visibleFrame.insetBy(dx: -2, dy: -2).contains(c) { return true }
-                            let i = a.visibleFrame.intersection(t.rect)
-                            return !i.isNull && i.width * i.height >= 0.6 * area
-                        }
-                    }
-                    targets += extra.map { Element.region($0.rect, in: w, role: $0.role, title: $0.title) }.filter(\.isVisible)
+                case .success:
+                    break
                 case .failure(.disabled):
                     if broken { Log.write("Chrome: 페이지에 직접 물으려면 Chrome 의 '보기 › 개발자 정보 › Apple Events 의 JavaScript 허용'을 켜야 합니다") }
                 case .failure(.failed(let why)):
                     if broken { Log.write("Chrome: 페이지에 직접 묻지 못함: \(why.prefix(200))") }
                 }
-                profile.mark("Chrome 페이지에 묻기")
+                profile.mark("Chrome 페이지에 묻기\(pageNote)")
             }
             // WezTerm 은 분할 패널을 AX 로 알려주지 않아서 wezterm cli 의 배치로 패널마다 라벨을 단다
             if bundleID == WezTerm.bundleID, let w {
@@ -273,6 +276,8 @@ group.wait()
         if hasFrame && Self.clippingRoles.contains(role) { childClip = clip.intersection(e.frame) }
 
         if role == "AXWebArea", skipWebArea { return }
+        if role == "AXWebArea" { inWebArea += 1 }
+        defer { if role == "AXWebArea" { inWebArea -= 1 } }
         if role == "AXWebArea", Config.useSearchPredicate, let found = searchWebArea(ref) {
             for w in Self.fetchAll(found, clip: childClip) {
                 if w.frame.height <= 1.5, w.frame.width >= 10, abs(w.frame.minY - e.frame.minY) <= 1.5 { squashedInWeb += 1 }
@@ -306,6 +311,7 @@ group.wait()
     @discardableResult
     private func add(_ e: Element) -> Bool {
         guard seenFrames.insert(FrameKey(e.visibleFrame)).inserted else { return false }
+        if inWebArea > 0 { e.fromWeb = true }
         if Self.valueRoles.contains(e.role), let value = AX.string(AX.copy(e.ref, kAXValueAttribute)) {
             e.extraText.append(String(value.prefix(200)))
         }

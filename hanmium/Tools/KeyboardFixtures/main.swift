@@ -83,24 +83,21 @@ do {
     expect("모든 키보드로 되돌림", rule.keyboards.count, 0)
 }
 
-// 0b. 떼기를 놓친 키(블루투스 키보드가 누른 채 끊겼다 붙음): 다음 키를 누를 때 실제로 안 눌려 있으면 뗀 것으로 친다.
-//     ₩ 레이어가 풀려 h 는 그대로, 혼자 누르기 ₩ 는 나가지 않는다. 시험 도구가 보낸 키(hardware: false)는 건드리지 않는다.
+// 0b. 떼기를 놓친 키(블루투스 키보드가 누른 채 끊겼다 붙음): 그 키보드 서비스가 사라지면 뗀 것으로 친다.
+//     ₩ 레이어가 풀려 h 는 그대로, 혼자 누르기 ₩ 는 나가지 않는다. 다른 키보드의 키는 그대로.
 do {
     let e = makeEngine()
     let g = k("grave_accent_and_tilde")
-    _ = e.keyDown(g, flags: none, isRepeat: false, time: 0)
-    expect("놓친 ₩ 를 뗀 것으로", e.releaseStale(except: k("h"), isDown: { _ in false }, time: 0.2), [])
-    expect("₩ 레이어가 풀려 h 그대로", e.keyDown(k("h"), flags: none, isRepeat: false, time: 0.2), [.pass])
-    _ = e.keyUp(k("h"), flags: none, time: 0.3)
-    expect("뒤늦게 온 ₩ 떼기는 그냥 보냄", e.keyUp(g, flags: none, time: 0.4), [.pass])
-    _ = e.keyDown(g, flags: none, isRepeat: false, time: 1)
-    expect("아직 눌려 있으면 그대로", e.releaseStale(except: k("h"), isDown: { _ in true }, time: 1.1), [])
-    expect("₩ + h → ←", e.keyDown(k("h"), flags: none, isRepeat: false, time: 1.1), [.key(123, down: true, flags: arrow, isRepeat: false)])
-    _ = e.keyUp(k("h"), flags: none, time: 1.2)
-    _ = e.keyUp(g, flags: none, time: 1.3)
-    _ = e.keyDown(g, flags: none, isRepeat: false, time: 2, hardware: false)
-    expect("보낸 키는 확인하지 않음", e.releaseStale(except: k("h"), isDown: { _ in false }, time: 2.1), [])
-    expect("보낸 ₩ + h → ←", e.keyDown(k("h"), flags: none, isRepeat: false, time: 2.1), [.key(123, down: true, flags: arrow, isRepeat: false)])
+    _ = e.keyDown(g, flags: none, isRepeat: false, time: 0, service: 7)
+    expect("다른 키보드가 끊김: 그대로", e.releaseKeys(fromService: 9, time: 0.1).outputs, [])
+    expect("₩ + h → ←", e.keyDown(k("h"), flags: none, isRepeat: false, time: 0.1, service: 7),
+           [.key(123, down: true, flags: arrow, isRepeat: false)])
+    expect("₩ 키보드가 끊김: ← 떼고 ₩ 도 뗀 것으로", e.releaseKeys(fromService: 7, time: 0.2).outputs,
+           [.key(123, down: false, flags: arrow, isRepeat: false)])
+    expect("₩ 레이어가 풀려 h 그대로", e.keyDown(k("h"), flags: none, isRepeat: false, time: 0.3, service: 8), [.pass])
+    _ = e.keyUp(k("h"), flags: none, time: 0.4)
+    expect("뒤늦게 온 ₩ 떼기는 그냥 보냄", e.keyUp(g, flags: none, time: 0.5), [.pass])
+    expect("모르는 서비스(0)는 아무것도 안 함", e.releaseKeys(fromService: 0, time: 0.6).outputs, [])
 }
 
 // 1. ₩ 만 짧게: 뗄 때 ₩
@@ -213,6 +210,35 @@ do {
            [.key(49, down: true, flags: none, isRepeat: false), .key(49, down: false, flags: none, isRepeat: false)])
     expect("Space 뗀 뒤 h → ⌥←(단어)가 아니라 ←", e.keyDown(k("h"), flags: none, isRepeat: false, time: 0.7),
            [.key(123, down: true, flags: arrow, isRepeat: false)])
+}
+
+// 9-1. ₩ + Space + ⌫ → ⌥⌫ (단어 지우기, 꾹 누르면 ⌥⌫ 반복). 실제 키보드처럼 0x100 이 붙은 ⇧(왼쪽·오른쪽), Space 보다 먼저 누른 ⇧ 도 선택.
+do {
+    let e = makeEngine()
+    _ = e.keyDown(k("grave_accent_and_tilde"), flags: none, isRepeat: false, time: 0)
+    _ = e.keyDown(k("spacebar"), flags: none, isRepeat: false, time: 0.1)
+    expect("₩+Space+⌫", e.keyDown(k("delete_or_backspace"), flags: none, isRepeat: false, time: 0.2),
+           [.key(51, down: true, flags: lopt, isRepeat: false)])
+    expect("₩+Space+⌫ 꾹", e.keyDown(k("delete_or_backspace"), flags: none, isRepeat: true, time: 0.6),
+           [.key(51, down: true, flags: lopt, isRepeat: true)])
+    expect("₩+Space+⌫ 뗌", e.keyUp(k("delete_or_backspace"), flags: none, time: 0.7),
+           [.key(51, down: false, flags: lopt, isRepeat: false)])
+    let word = CGEventFlags(rawValue: arrow.rawValue | lopt.rawValue | CGEventFlags.maskShift.rawValue | 0x02 | 0x04)
+    let realL = CGEventFlags(rawValue: lshift.rawValue | 0x100)
+    _ = e.flagsChanged(realL)
+    expect("₩+Space+왼⇧h (실제 플래그)", e.keyDown(k("h"), flags: realL, isRepeat: false, time: 0.8),
+           [.key(123, down: true, flags: word, isRepeat: false)])
+    _ = e.keyUp(k("h"), flags: realL, time: 0.9)
+    let realR = CGEventFlags(rawValue: CGEventFlags.maskShift.rawValue | 0x04 | 0x100)
+    _ = e.flagsChanged(realR)
+    expect("₩+Space+오른⇧h → ⌥⇧←", e.keyDown(k("h"), flags: realR, isRepeat: false, time: 1.0),
+           [.key(123, down: true, flags: CGEventFlags(rawValue: arrow.rawValue | lopt.rawValue
+                                                       | CGEventFlags.maskShift.rawValue | 0x04), isRepeat: false)])
+    _ = e.keyUp(k("h"), flags: realR, time: 1.1)
+    _ = e.keyUp(k("spacebar"), flags: realR, time: 1.2)
+    expect("⇧ 를 먼저 누르고 Space", e.keyDown(k("spacebar"), flags: realL, isRepeat: false, time: 1.3), [])
+    expect("⇧ 먼저 + Space + h → ⌥⇧←", e.keyDown(k("h"), flags: realL, isRepeat: false, time: 1.4),
+           [.key(123, down: true, flags: word, isRepeat: false)])
 }
 
 // 10. ⇧₩ 짧게 → ~ (⇧ 는 optional any 라 그대로)

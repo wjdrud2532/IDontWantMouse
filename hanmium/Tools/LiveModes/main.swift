@@ -155,6 +155,9 @@ let SHIFT = CGEventFlags(rawValue: CGEventFlags.maskShift.rawValue | 0x2)
 let OPT = CGEventFlags(rawValue: CGEventFlags.maskAlternate.rawValue | 0x20)
 func optSpace() throws { try mod(58, OPT); try tap(49, OPT); try mod(58, []) }
 func shifted(_ code: UInt16) throws { try mod(56, SHIFT); try tap(code, SHIFT); try mod(56, []) }
+let CMD = CGEventFlags(rawValue: CGEventFlags.maskCommand.rawValue | 0x08)
+func commanded(_ code: UInt16) throws { try mod(55, CMD); try tap(code, CMD); try mod(55, []) }
+func optSlash() throws { try mod(58, OPT); try tap(44, OPT); try mod(58, []) }
 /// 실제 키보드처럼 누르고 있는 동안 반복 입력을 보낸다
 func hold(_ code: UInt16, _ s: Double) throws {
     try post(code, true)
@@ -228,6 +231,8 @@ let plan = [
     "라벨 모드 Shift+L → 앞으로 (⌘]) 뒤 라벨 다시",
     "라벨 모드 Shift+J → 앞 탭 (⌘⇧[) 뒤 라벨 다시",
     "라벨 모드 Shift+K → 뒤 탭 (⌘⇧]) 뒤 라벨 다시",
+    "라벨 모드 ⌘W → 앱으로 넘기고 라벨 닫힘",
+    "검색 ⇧Return → 새 탭(⌘⇧-클릭) 뒤 스크롤 모드",
 ]
 var pass = 0, fail = 0, skipped = 0
 func showProgress(_ text: String) {
@@ -425,8 +430,29 @@ func run() throws {
         let got = takeReceived()
         check(plan[17 + i], got == [want] && reopened, "시험 창이 받은 키 \(got), 라벨 다시 뜸 \(reopened)")
     }
-    try tap(53)
-    _ = waitOverlays({ $0 == 0 })
+
+    // 22. 라벨 모드의 ⌘ 단축키(⌘W)는 라벨 글자가 아니라 앱 것: 라벨을 닫고 앱에 넘긴다, 라벨은 다시 뜨지 않는다
+    begin(plan[21])
+    _ = takeReceived()
+    try commanded(13)
+    let closed = waitOverlays({ $0 == 0 }, 1.0)
+    wait(0.5)
+    let gotW = takeReceived()
+    check(plan[21], gotW == ["⌘13"] && closed && overlays() == 0, "시험 창이 받은 키 \(gotW), 라벨 닫힘 \(closed), 지금 덮개 \(overlays())개")
+
+    // 23. 검색에서 ⇧Return: 새 탭으로 열고(⌘⇧-클릭) 그 탭에 스크롤 모드를 연다. (숫자는 한글 입력기에서도 그대로 들어간다)
+    begin(plan[22])
+    let nt = logCount("새 탭으로 열고 스크롤 모드"), s0 = logCount(scrollLog)
+    try optSlash()
+    _ = waitOverlays({ $0 > 0 })
+    wait(0.4)
+    try tap(18); try tap(23)   // "15": "a 링크 15" 등
+    wait(0.3)
+    try mod(56, SHIFT); try tap(36, SHIFT); try mod(56, [])
+    let flowed = waitLog("새 탭으로 열고 스크롤 모드", after: nt, 1.5)
+    let scrolled = waitLog(scrollLog, after: s0, 2.5)
+    check(plan[22], flowed && scrolled, "새 탭 기록 \(flowed), 스크롤 모드 열림 \(scrolled)")
+    closeAll()
 }
 
 // --bar-preview <png>: 키를 보내지 않고 다른 창 뒤에 창을 띄워 진행 막대 모습만 찍는다(막대를 고칠 때 확인용)

@@ -196,6 +196,8 @@ let TAB: UInt16 = 48, SEMI: UInt16 = 41, A: UInt16 = 0, C: UInt16 = 8, NUMLOCK: 
 let KP: [String: UInt16] = ["0": 82, "1": 83, "2": 84, "3": 85, "4": 86, "5": 87, "6": 88, "7": 89, "8": 91, "9": 92,
                             ".": 65, "*": 67, "/": 75, "-": 78]
 let LSHIFTK: UInt16 = 56, LOPTK: UInt16 = 58, LCTRLK: UInt16 = 59, LCMDK: UInt16 = 55
+let BS: UInt16 = 51, RSHIFTK: UInt16 = 60
+let RSHIFT = CGEventFlags(rawValue: 0x100 | 0x4 | CGEventFlags.maskShift.rawValue)
 
 struct Result { var outs: [String]; var scroll: Int; var scrollEvents: Int; var moved: CGVector; var moves: Int; var extra: String }
 struct Case {
@@ -256,6 +258,15 @@ add("₩ 혼자 짧게 → ₩", { key(G, true); wait(0.08); key(G, false) }, ex
 add("₩ 1.3초 혼자 누르고 떼기 → 아무것도 안 나옴", { hold(G, NONE, 1.3) }, expect([]))
 add("₩ + h j k l → ← ↓ ↑ →", { key(G, true); wait(0.05); for c in [H, J, K, L] { tap(c) }; key(G, false) },
     expect(["*↓123", "*↑123", "*↓125", "*↑125", "*↓126", "*↑126", "*↓124", "*↑124"]))
+add("₩ + ⌃h ⌃l → ⌃← ⌃→ (화면 전환)", { key(G, true); wait(0.05)
+    mod(LCTRLK, LCTRL); tap(H, LCTRL); tap(L, LCTRL); mod(LCTRLK, NONE); key(G, false) },
+    expect(["*↓123⌃", "*↑123⌃", "*↓124⌃", "*↑124⌃"]))
+add("₩ 먼저 떼고 ⌃ 나중에 떼기: ₩ + ⌃l → ⌃→ 하나", { key(G, true); wait(0.05)
+    mod(LCTRLK, LCTRL); tap(L, LCTRL); key(G, false, LCTRL); mod(LCTRLK, NONE) },
+    expect(["*↓124⌃", "*↑124⌃"]))
+add("⌃ 먼저 누르고 ₩: ⌃ + ₩ + l → ⌃→", { mod(LCTRLK, LCTRL); key(G, true, LCTRL); wait(0.05)
+    tap(L, LCTRL); key(G, false, LCTRL); mod(LCTRLK, NONE) },
+    expect(["*↓124⌃", "*↑124⌃"]))
 add("₩ + j 꾹 누르기 → ↓ 반복", { key(G, true); wait(0.05); key(J, true); wait(0.3)
     for _ in 0..<3 { key(J, true, rep: true); wait(0.04) }; key(J, false); key(G, false) },
     expect(["*↓125", "*↓125r", "*↓125r", "*↓125r", "*↑125"]))
@@ -265,6 +276,16 @@ add("₩ + Space + h j k l → ⌥← ⌥↓ ⌥↑ ⌥→", { key(G, true); wai
 add("₩ + Space + ⇧ + h l j → ⌥⇧← ⌥⇧→ ⌥⇧↓ (선택)", { key(G, true); wait(0.05); key(SP, true); wait(0.05)
     mod(LSHIFTK, LSHIFT); tap(H, LSHIFT); tap(L, LSHIFT); tap(J, LSHIFT); mod(LSHIFTK, NONE); key(SP, false); key(G, false) },
     expect(["*↓123⌥⇧", "*↑123⌥⇧", "*↓124⌥⇧", "*↑124⌥⇧", "*↓125⌥⇧", "*↑125⌥⇧"]))
+add("₩ + Space + 오른⇧ + h l → ⌥⇧← ⌥⇧→ (선택)", { key(G, true); wait(0.05); key(SP, true); wait(0.05)
+    mod(RSHIFTK, RSHIFT); tap(H, RSHIFT); tap(L, RSHIFT); mod(RSHIFTK, NONE); key(SP, false); key(G, false) },
+    expect(["*↓123⌥⇧", "*↑123⌥⇧", "*↓124⌥⇧", "*↑124⌥⇧"]))
+add("₩ + ⇧ 먼저 + Space + h → ⌥⇧← (선택)", { key(G, true); wait(0.05); mod(LSHIFTK, LSHIFT); key(SP, true, LSHIFT)
+    wait(0.05); tap(H, LSHIFT); key(SP, false, LSHIFT); mod(LSHIFTK, NONE); key(G, false) },
+    expect(["*↓123⌥⇧", "*↑123⌥⇧"]))
+add("₩ + Space + ⌫ → ⌥⌫ (단어 지우기), 꾹 누르면 반복", { key(G, true); wait(0.05); key(SP, true); wait(0.05)
+    tap(BS); key(BS, true); wait(0.3); for _ in 0..<2 { key(BS, true, rep: true); wait(0.04) }; key(BS, false)
+    key(SP, false); key(G, false) },
+    expect(["*↓51⌥", "*↑51⌥", "*↓51⌥", "*↓51⌥r", "*↓51⌥r", "*↑51⌥"]))
 add("₩ + Space 혼자 → Space", { key(G, true); wait(0.05); key(SP, true); wait(0.06); key(SP, false); key(G, false) },
     expect(["*↓49", "*↑49"]))
 add("[임시 진단] ₩ + Space + 왼⇧ + ; → 9", { key(G, true); wait(0.05); key(SP, true); wait(0.05)

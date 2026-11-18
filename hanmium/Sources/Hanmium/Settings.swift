@@ -88,6 +88,7 @@ struct SettingsView: View {
     @AppStorage(ModeKind.scroll.hotkeyKey, store: Config.defaults) private var scrollKey = ModeKind.scroll.defaultHotkey
     @AppStorage("labelCharacters", store: Config.defaults) private var labelCharacters = Config.defaultLabelCharacters
     @AppStorage("labelAnimation", store: Config.defaults) private var labelAnimation = false
+    @AppStorage("labelSpread", store: Config.defaults) private var labelSpread = true
     @AppStorage("scrollAnimation", store: Config.defaults) private var scrollAnimation = false
     @AppStorage("scrollKeys", store: Config.defaults) private var scrollKeys = Config.defaultScrollKeys
     @AppStorage("scrollPxPerMs", store: Config.defaults) private var scrollSpeed = Config.defaultScrollPxPerMs
@@ -330,6 +331,9 @@ struct SettingsView: View {
                 + "라벨이 적으면 한 글자, 많으면 일부만 두 글자가 됩니다. / (검색으로)와 j·k (스크롤로)는 라벨에 쓰지 않습니다.")
             Toggle("닫힐 때 서서히 사라지기", isOn: $labelAnimation)
             note("끄면 라벨을 고르거나 Esc 를 누르는 즉시 사라집니다.")
+            Toggle("겹친 라벨 펼치기", isOn: $labelSpread)
+            note("대상이 라벨보다 촘촘해서 라벨끼리 글자를 가리면, 그 라벨만 대상 위아래 빈 줄로 옮기고 가는 선으로 대상과 잇습니다. "
+                + "겹치지 않는 라벨은 그대로 대상 가운데에 있고, 누르는 자리는 켜든 끄든 같습니다.")
         }
         Section("라벨 색상") {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 58), spacing: 4)], alignment: .leading, spacing: 6) {
@@ -582,6 +586,7 @@ struct SettingsView: View {
         scrollKey = ModeKind.scroll.defaultHotkey
         labelCharacters = Config.defaultLabelCharacters
         labelAnimation = false
+        labelSpread = true
         scrollAnimation = false
         scrollKeys = Config.defaultScrollKeys
         scrollSpeed = Config.defaultScrollPxPerMs
