@@ -126,7 +126,7 @@ enum Config {
     /// 스크롤 움직임 애니메이션 배율. 0 이면 끔(바로 이동), 1 이 기본, 2 는 두 배로 느긋하게.
     /// 라벨이 닫힐 때 서서히 사라지게 할지 (macOS 기본 창 효과, 약 0.2초). 끄면 바로 사라진다.
     static var labelAnimation: Bool { defaults.bool(forKey: "labelAnimation") }
-    /// 글자를 가릴 만큼 겹친 라벨만 대상 위아래 빈 줄로 옮기고 선으로 잇는다(LabelLayout). 기본 켬.
+    /// 이웃과 닿거나 겹친 라벨만 대상 위아래 빈 줄로 옮기고 선으로 잇는다(LabelLayout). 기본 켬.
     static var labelSpread: Bool { defaults.object(forKey: "labelSpread") as? Bool ?? true }
     /// 스크롤 테두리가 닫힐 때 서서히 사라지게 할지 (라벨과 따로). 켜면 앱을 바꿀 때 지난 테두리가 잠깐 남는다.
     static var scrollAnimation: Bool { defaults.bool(forKey: "scrollAnimation") }

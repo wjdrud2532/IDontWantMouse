@@ -429,14 +429,15 @@ enum Draw {
     static let numberFont = NSFont.monospacedDigitSystemFont(ofSize: 14, weight: .heavy)
 
     static func numberBadge(_ text: String, dim: Bool = false, center: CGPoint, within bounds: CGRect) {
+        numberBadge(text, dim: dim, frame: numberBadgeFrame(text, center: center, within: bounds))
+    }
+
+    /// 번호를 이 자리(numberBadgeFrame, 또는 라벨을 피해 옮긴 자리)에 그린다
+    static func numberBadge(_ text: String, dim: Bool = false, frame r: CGRect) {
         guard collecting == nil else { return }
         let s = NSAttributedString(string: text, attributes: [.font: numberFont, .foregroundColor: NSColor.white])
         let size = s.size()
-        let h = size.height + 6
-        var r = CGRect(x: center.x - max(h, size.width + 12) / 2, y: center.y - h / 2,
-                       width: max(h, size.width + 12), height: h)
-        r.origin.x = min(max(r.minX, bounds.minX), bounds.maxX - r.width)
-        r.origin.y = min(max(r.minY, bounds.minY), bounds.maxY - r.height)
+        let h = r.height
         let path = NSBezierPath(roundedRect: r, xRadius: h / 2, yRadius: h / 2)
         let shadow = NSShadow()
         shadow.shadowBlurRadius = 4

@@ -711,8 +711,9 @@ enum Dump {
                                                spread: true)
             let layoutMs = (CACurrentMediaTime() - t1) * 1000
             guard !placed.indices.isEmpty else { continue }
-            print(String(format: "라벨 펼치기 [화면 %d]: 라벨 %d개 · 글자를 가리던 것 %d개 · 옮긴 것 %d개 · 빈 자리 없어 그대로 %d개 · %.1fms",
-                         n + 1, placed.indices.count, placed.result.crowded, placed.result.moved, placed.result.stuck, layoutMs))
+            print(String(format: "라벨 펼치기 [화면 %d]: 라벨 %d개 · 붙어 있던 것 %d개 · 옮긴 것 %d개 · 이웃을 옮겨 제자리 %d개 · 빈 자리 없어 그대로 %d개 · %.1fms",
+                         n + 1, placed.indices.count, placed.result.crowded, placed.result.moved, placed.result.kept,
+                         placed.result.stuck, layoutMs))
             for (index, line) in placed.result.leaders {
                 let f = placed.result.frames[index]
                 print("    \(labels[placed.indices[index]].uppercased())  → (\(Int(f.minX)),\(Int(f.minY)))  선 (\(Int(line.from.x)),\(Int(line.from.y)))–(\(Int(line.to.x)),\(Int(line.to.y)))")

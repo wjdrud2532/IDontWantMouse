@@ -80,7 +80,7 @@ final class ClickMode: NSObject, Mode, NSTextFieldDelegate {
     // MARK: 그리기
 
     /// 이 화면(rect)에 그릴 라벨들의 자리. indices 는 targets 의 번호, result.frames 는 그 순서의 라벨 자리.
-    /// spread 가 꺼져 있거나 글자를 가릴 만큼 겹친 라벨이 없으면 모두 대상 가운데(예전과 같은 자리)다.
+    /// spread 가 꺼져 있거나 붙은 라벨이 없으면 모두 대상 가운데(예전과 같은 자리)다.
     static func placeLabels(targets: [Element], labels: [String], typed: String, numbers: [CGPoint], in rect: CGRect,
                             spread: Bool) -> (indices: [Int], result: LabelLayout.Result) {
         var indices: [Int] = []
@@ -107,7 +107,7 @@ final class ClickMode: NSObject, Mode, NSTextFieldDelegate {
         guard !spreadNoted, typed.isEmpty, Draw.collecting == nil else { return }
         spreadNoted = true
         guard r.crowded > 0 else { return }
-        Log.write("라벨 펼치기: 글자를 가리던 라벨 \(r.crowded)개 중 \(r.moved)개를 옮김"
+        Log.write("라벨 펼치기: 붙어 있던 라벨 \(r.crowded)개 중 \(r.moved)개를 옮김" + (r.kept > 0 ? ", \(r.kept)개는 제자리" : "")
                   + (r.stuck > 0 ? ", 빈 자리가 없어 \(r.stuck)개는 가운데 그대로" : ""))
     }
 
@@ -122,8 +122,13 @@ final class ClickMode: NSObject, Mode, NSTextFieldDelegate {
             for (n, i) in placed.indices.enumerated() {
                 Draw.pill(labels[i].uppercased(), typedCount: typed.count, frame: placed.result.frames[n])
             }
-            for (i, p) in scrollNumbers.enumerated() where rect.contains(p) {
-                Draw.numberBadge("\(i + 1)", center: p, within: rect)
+            // 번호가 라벨을 덮으면 번호를 옆으로 비킨다(라벨은 먼저 떠 있어서 그대로 둔다)
+            let numbers = scrollNumbers.enumerated().filter { rect.contains($0.element) }
+            let badges = LabelLayout.placeBadges(
+                numbers.map { Draw.numberBadgeFrame("\($0.offset + 1)", center: $0.element, within: rect) },
+                avoiding: placed.result.frames, bounds: rect)
+            for (n, number) in numbers.enumerated() {
+                Draw.numberBadge("\(number.offset + 1)", frame: badges[n])
             }
         case .search:
             for (n, i) in results.enumerated() {

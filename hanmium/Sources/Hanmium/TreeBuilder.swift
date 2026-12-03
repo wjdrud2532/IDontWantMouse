@@ -58,6 +58,8 @@ final class TreeBuilder {
     private var skipWebArea = false
     /// 웹 영역 검색 결과 중 웹 영역 맨 위 높이 1px 로 눌린 것 수(ChromeJS 설명의 Chrome 위치 버그 표시)
     private var squashedInWeb = 0
+    /// 훑은 창 중에 전체 화면 창이 있었다(메뉴 막대가 숨었는지 볼 때 쓴다)
+    private var sawFullScreen = false
     /// 지금 웹 영역 안을 훑는 중(그 안에서 찾은 대상에 fromWeb 을 단다)
     private var inWebArea = 0
     private var seenFrames = Set<FrameKey>()
@@ -141,9 +143,13 @@ final class TreeBuilder {
             // 뒤에서 앞 순서로, 가려진 대상은 빼고 그 창을 훑는다.
             var above: [CGRect] = []
             for front in windowsAbove(window) {
-                targets.removeAll { front.frame.contains(CGPoint(x: $0.frame.midX, y: $0.frame.midY)) }
+                // 자식이 없는 창은 내용이 본 창의 트리에 있다(2026-12-03: 앞에 띄운 전체 화면 Chrome 의 탭 막대·툴바는 빈 창으로
+                // 본 창 위에 뜨고, 단추는 본 창의 자식이다. 그 자리의 대상을 다 지워서 탭·툴바·북마크 줄에 라벨이 없었다).
+                // 그런 창 밑에서는 페이지 대상만 뺀다.
+                let shell = AX.elements(AX.copy(front.ref, kAXChildrenAttribute)).isEmpty
+                targets.removeAll { (!shell || $0.fromWeb) && front.frame.contains(CGPoint(x: $0.frame.midX, y: $0.frame.midY)) }
                 above.append(front.frame)
-                walk(front.ref, clip: screenBounds, depth: 0, owner: nil)
+                if !shell { walk(front.ref, clip: screenBounds, depth: 0, owner: nil) }
             }
             profile.mark("위에 뜬 창 훑기")
             // 페이지 안의 대상은 페이지에 직접 물은 것(Vimium 규칙)으로 바꾼다. 페이지 스크립트가 들여다볼 수 없는 다른 출처
@@ -204,7 +210,16 @@ group.wait()
             for menu in side.menus { walk(menu, clip: screenBounds, depth: 0, owner: nil) }
             return Snapshot(elements: targets, anchor: nil)
         }
-        for e in side.menuBar + side.extras + side.dock where isTarget(e, insideTarget: true) { add(e) }
+        // 전체 화면 창이 메뉴 막대 자리까지 그리고 있으면(Chrome 의 탭 막대) 메뉴 막대·상태 아이콘은 숨어 있다: 라벨을 달면
+        // 보이지 않는 것을 가리키고 그 자리의 탭 라벨과 겹친다
+        // 전체 화면이면 메뉴 막대는 보통 숨어 있다("전체 화면에서 메뉴 막대 보기"를 켜지 않았으면)
+        var menuBar = side.menuBar + side.extras
+        if sawFullScreen {
+            let bar = menuBar.reduce(CGRect.null) { $0.union($1.visibleFrame) }
+            if !UserDefaults.standard.bool(forKey: "AppleMenuBarVisibleInFullscreen")
+                || (!bar.isNull && targets.contains(where: { $0.visibleFrame.intersects(bar) })) { menuBar = [] }
+        }
+        for e in menuBar + side.dock where isTarget(e, insideTarget: true) { add(e) }
         Self.locateTextStarts(targets)
         profile.mark("여러 줄 링크")
         snap.elements = targets
@@ -273,7 +288,7 @@ group.wait()
         if Self.leafRoles.contains(role) { return }
 
         var childClip = clip
-        if hasFrame && Self.clippingRoles.contains(role) { childClip = clip.intersection(e.frame) }
+        if hasFrame && Self.clippingRoles.contains(role) { childClip = clip.intersection(ownClip(ref, role: role, frame: e.frame)) }
 
         if role == "AXWebArea", skipWebArea { return }
         if role == "AXWebArea" { inWebArea += 1 }
@@ -288,6 +303,16 @@ group.wait()
         for child in children(ref, role: role) {
             walk(child, clip: childClip, depth: depth + 1, owner: nextOwner)
         }
+    }
+
+    /// 자식을 자를 범위. 보통은 자기 틀이지만, 전체 화면 창은 창이 놓인 화면 전체다 (2026-12-03: 전체 화면 Chrome 은 창 틀을
+    /// 페이지 부분(y=122~)만으로 알려 주고, 탭 막대·툴바·북마크 줄은 그 위에 덧댄 층(TopContainerOverlayView)에 둔다. 창 틀로
+    /// 자르니 그 줄들이 모두 잘려 라벨이 없었다). 전체 화면이면 그 화면에서 창 틀 밖은 창 자신의 덧댄 층뿐이다.
+    private func ownClip(_ ref: AXUIElement, role: String, frame: CGRect) -> CGRect {
+        guard role == "AXWindow", AX.bool(AX.copy(ref, "AXFullScreen")) == true else { return frame }
+        sawFullScreen = true
+        let mid = CGPoint(x: frame.midX, y: frame.midY)
+        return screenScales.items.first { $0.frame.contains(mid) }?.frame ?? frame
     }
 
     private func isTarget(_ e: Element, insideTarget: Bool) -> Bool {
@@ -427,6 +452,10 @@ group.wait()
         }
     }
 
+    static func rectText(_ r: CGRect) -> String {
+        "(\(Int(r.minX)),\(Int(r.minY)) \(Int(r.width))x\(Int(r.height)))"
+    }
+
     private func focusedWindow() -> AXUIElement? {
         AX.element(AX.copy(app, kAXFocusedWindowAttribute))
             ?? AX.element(AX.copy(app, kAXMainWindowAttribute))
@@ -449,10 +478,16 @@ group.wait()
         var refs = AX.elements(AX.copy(app, kAXWindowsAttribute))
         if refs.isEmpty, let focused { refs = [focused] }
 
+        // 전체 화면 Chrome 을 앞에 두면 툴바(북마크 줄)·번역 말풍선이 따로 창이 된다. 스크롤할 것이 없는 이런 딸린 창은 창
+        // 번호를 붙이지 않는다(2026-12-03: 툴바에 1번, 말풍선에 3번이 붙어 말풍선 라벨을 덮었다).
+        let focusedFull = focused.map { AX.bool(AX.copy($0, "AXFullScreen")) == true } ?? false
         for ref in refs where AX.bool(AX.copy(ref, kAXMinimizedAttribute)) != true {
             // Finder 바탕화면은 창 목록에 AXScrollArea 로 끼어 있다
             guard let w = Element.fetch(ref, clip: screenBounds), w.role == kAXWindowRole,
                   w.visibleFrame.width >= 100, w.visibleFrame.height >= 80 else { continue }
+            // 자식이 없는 창(전체 화면 Chrome 의 탭 막대·툴바 층)은 내용이 다른 창에 있다
+            if AX.elements(AX.copy(ref, kAXChildrenAttribute)).isEmpty { continue }
+            if focusedFull, let focused, !CFEqual(ref, focused), scrollAreas(in: ref).isEmpty { continue }
             snap.windows.append(w)
         }
         // 화면에서 왼쪽→오른쪽, 위→아래 순서로 번호를 붙인다

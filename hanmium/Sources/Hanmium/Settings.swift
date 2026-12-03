@@ -332,8 +332,8 @@ struct SettingsView: View {
             Toggle("닫힐 때 서서히 사라지기", isOn: $labelAnimation)
             note("끄면 라벨을 고르거나 Esc 를 누르는 즉시 사라집니다.")
             Toggle("겹친 라벨 펼치기", isOn: $labelSpread)
-            note("대상이 라벨보다 촘촘해서 라벨끼리 글자를 가리면, 그 라벨만 대상 위아래 빈 줄로 옮기고 가는 선으로 대상과 잇습니다. "
-                + "겹치지 않는 라벨은 그대로 대상 가운데에 있고, 누르는 자리는 켜든 끄든 같습니다.")
+            note("대상이 라벨보다 촘촘해서 라벨끼리 겹치거나 사이가 3pt 도 안 되게 붙으면, 붙은 것 중 일부만 대상 위아래 빈 줄로 옮기고 "
+                + "가는 선으로 대상과 잇습니다. 선은 다른 라벨을 지나지 않습니다. 떨어져 있는 라벨은 그대로 대상 가운데에 있고, 누르는 자리는 켜든 끄든 같습니다.")
         }
         Section("라벨 색상") {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 58), spacing: 4)], alignment: .leading, spacing: 6) {
