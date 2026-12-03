@@ -2,7 +2,9 @@
 <meta charset="utf-8">
 <title>안쪽 스크롤 상자</title>
 <!-- 스크롤 모드 휠 자리 시험(Tools/nested-wheel.sh). VS Code 의 Claude Code 대화처럼 메시지마다 작은 스크롤 상자(OUT, 높이 58px)가
-     있고, 오른쪽에 Side question 같은 옆 창(줄 안에 들여 쓴 작은 코드 상자)이 붙어 있다. 영역은 페이지 전체(두 창). -->
+     있고, 오른쪽에 Side question 같은 옆 창(줄 안에 들여 쓴 작은 코드 상자)이 붙어 있다. 영역은 페이지 전체(두 창).
+     30번째는 화면 반을 넘는 긴 메시지(#long), 그 밖에 VS Code 툴팁처럼 대화 가운데를 덮고 영역 밖까지 나가는 #tip 과
+     Claude Code 의 대화 상자처럼 페이지 전체를 덮는 덮개 #veil(안에 role=dialog, 내용만 스크롤)을 시험에서 켠다. -->
 <style>
   html, body { margin: 0; height: 100%; overflow: hidden; background: #1f2329; color: #d6d9de;
                font: 14px -apple-system, system-ui, sans-serif; }
@@ -18,17 +20,36 @@
   .row { padding: 6px 10px; border-bottom: 1px solid #2a2f36; }
   .code { margin: 4px 12px 0 40px; white-space: pre; overflow-y: auto; max-height: 54px; background: #111316;
           font: 12px/18px Menlo, monospace; }
+  #tip { display: none; position: fixed; left: 25%; top: 40%; width: 50%; height: 55%; overflow-y: auto; z-index: 5;
+         background: #2b303a; border: 1px solid #555; padding: 8px 12px; box-sizing: border-box; }
+  #veil { display: none; position: fixed; inset: 0; overflow-y: auto; z-index: 10; background: rgba(0, 0, 0, .45);
+          justify-content: center; align-items: center; }
+  #dlg { width: 420px; max-height: 70%; display: flex; flex-direction: column; background: #262b33; border: 1px solid #555; }
+  #dlg h3 { margin: 0; padding: 10px 14px; }
+  #dlgBody { overflow-y: auto; padding: 0 14px; }
+  #dlg .actions { padding: 10px 14px; text-align: right; }
 </style>
 <div id="main"></div>
 <div id="side"></div>
+<div id="tip" role="tooltip"></div>
+<div id="veil"><div id="dlg" role="dialog" aria-modal="true" aria-labelledby="dlgTitle">
+  <h3 id="dlgTitle">계획 확인</h3><div id="dlgBody"></div>
+  <div class="actions"><button>취소</button> <button>확인</button></div>
+</div></div>
 <script>
   const main = document.getElementById('main'), side = document.getElementById('side');
   const lines = n => Array.from({ length: n }, (_, k) => `${k}  build/out/part${k}.bin  ${(k * 7919) % 10007}`).join('\n');
+  const prose = (n, what) => Array.from({ length: n }, (_, k) => `<p>${what} ${k}: 바꾼 파일과 이유를 한 줄씩 적는다.</p>`).join('');
   for (let i = 0; i < 60; i++) {
     const m = document.createElement('div');
     m.className = 'msg';
-    m.innerHTML = `<p>Bash 단계 ${i}</p><div class="in">cd build/${i} && make -j8 all && ./run-tests --filter step${i} --verbose --repeat 3 --output results/${i}.txt</div>`
-      + `<div class="out" id="o${i}">${lines(8)}</div>`;
+    if (i === 30) {
+      m.id = 'long';
+      m.innerHTML = prose(40, '정리');
+    } else {
+      m.innerHTML = `<p>Bash 단계 ${i}</p><div class="in">cd build/${i} && make -j8 all && ./run-tests --filter step${i} --verbose --repeat 3 --output results/${i}.txt</div>`
+        + `<div class="out" id="o${i}">${lines(8)}</div>`;
+    }
     main.appendChild(m);
   }
   for (let i = 0; i < 40; i++) {
@@ -37,4 +58,6 @@
     r.innerHTML = `질문 ${i}: 이 결과를 다시 확인해 줘<div class="code" id="c${i}">${lines(6)}</div>`;
     side.appendChild(r);
   }
+  document.getElementById('tip').innerHTML = prose(40, '도움말');
+  document.getElementById('dlgBody').innerHTML = prose(50, '계획');
 </script>

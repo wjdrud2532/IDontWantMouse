@@ -33,8 +33,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let prewarmQueue = DispatchQueue(label: "Hanmium.prewarm", qos: .userInitiated)
     /// 미리 찾은 영역이 없을 때 j·k 로 넘어가는 동안, 스크롤 모드가 뜰 때까지 숨겨 두고 키 포커스를 쥐고 있는 라벨 모드
     private var handoff: ClickMode?
-    /// 라벨에서 스크롤 모드로 넘어간 j·k. 스크롤 모드가 뜰 때 아직 누르고 있으면 이어서 스크롤한다.
-    private var heldKey: NSEvent?
+    /// 라벨에서 스크롤 모드로 넘어간 j·k. 스크롤 모드가 뜰 때 아직 누르고 있으면 이어서 스크롤하고(continued), 이미 뗐으면
+    /// 한 번 누른 것처럼 조금 옮긴다. 그 넘어가는 열기(open)에서 띄우는 스크롤 모드만 쓴다: 지난 영역으로 먼저 띄운 뒤 새로 찾은
+    /// 영역이 달라 바꿔 띄우면 그 모드도 이어서 스크롤하고, 다른 열기를 시작하면 지운다.
+    /// 예전에는 누른 채 넘어온 키를 지우지 않아서, 나중에 라벨을 눌러 스크롤 모드를 다시 열 때 그 키를 짧게 누른 것처럼 옮겼다
+    /// ("라벨로 누르면 가끔 페이지가 조금 내려간다", 2026-12-02: 로그의 70~90px 움직임 6번이 모두 그 순서였다).
+    private var heldKey: (event: NSEvent, continued: Bool)?
     /// 라벨을 누르거나 단축키를 넘기기 직전 앞 앱의 키 포커스. 그 뒤 '새' 입력칸으로 갔는지 볼 때 쓴다(typing).
     private var focusBefore: AXUIElement?
     /// 누른 것이 연 메뉴가 닫히기를 기다리는 동안 마우스 누름을 지켜보는 것 (waitForPopup)
@@ -230,13 +234,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// timed: 단축키로 열 때 여기서 시간 재기를 시작한다. 다시 열 때는 다시 열기를 부른 때부터 잰다(reopenScroll).
     /// ready: 라벨 모드에서 미리 찾아 둔 스크롤 영역. 찾기를 기다리지 않고 바로 띄우고, 새로 찾기는 뒤에서 한다.
-    private func open(_ kind: ModeKind, timed: Bool = true, ready: ScrollSnapshot? = nil) {
+    /// held: 라벨에서 스크롤 모드로 넘어가게 한 j·k (heldKey)
+    private func open(_ kind: ModeKind, timed: Bool = true, ready: ScrollSnapshot? = nil, held: NSEvent? = nil) {
         guard !building else { return }
         guard AXIsProcessTrusted() else {
             NSSound.beep()
             return
         }
         guard let front = NSWorkspace.shared.frontmostApplication else { return }
+        heldKey = held.map { ($0, false) }
         if kind == .labels { Timing.begin("라벨 모드 [\(front.localizedName ?? "?")]") }
         if kind == .scroll && timed { Timing.begin("스크롤 모드 [\(front.localizedName ?? "?")]") }
         // 라벨을 찾는 동안 유리 라벨이 굴절시킬 화면을 찍어둔다 (오버레이가 뜨기 전).
@@ -320,16 +326,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         mode.onScroll = { [weak self, weak mode] event in
             guard let self, let mode else { return }
             Timing.begin("스크롤 모드 [\(NSWorkspace.shared.frontmostApplication?.localizedName ?? "?")] (라벨에서 \(event.charactersIgnoringModifiers ?? "?"))")
-            heldKey = event
             if let ready = readyScroll() {
                 // 스크롤 창이 먼저 떠서 키 포커스를 넘겨받은 뒤 라벨 창을 닫는다
-                open(.scroll, timed: false, ready: ready)
+                open(.scroll, timed: false, ready: ready, held: event)
                 replace(mode)
             } else {
                 // 찾는 동안 라벨은 숨기고 키 포커스는 쥐고 있다가, 스크롤 모드가 뜨면 닫는다(presentScroll)
                 mode.hideForHandoff()
                 handoff = mode
-                open(.scroll, timed: false)
+                open(.scroll, timed: false, held: event)
                 if !building { endHandoff() }  // 열지 못했다
             }
         }
@@ -337,7 +342,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // 번호는 미리 찾은 영역이 있을 때만 그려지므로 그것으로 띄우고, 그 번호로 옮긴다
             guard let self, let mode, let ready = readyScroll() else { return NSSound.beep() }
             Timing.begin("스크롤 모드 [\(NSWorkspace.shared.frontmostApplication?.localizedName ?? "?")] (라벨에서 \(n)번)")
-            heldKey = nil
             open(.scroll, timed: false, ready: ready)
             (current as? ScrollMode)?.choose(number: n)
             replace(mode)
@@ -441,11 +445,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         endHandoff()
         // 라벨에서 j·k 를 누른 채 넘어왔으면 이어서 스크롤한다
         if let held = heldKey {
-            if CGEventSource.keyState(.combinedSessionState, key: CGKeyCode(held.keyCode)) {
-                mode.continuePress(held)
+            if CGEventSource.keyState(.combinedSessionState, key: CGKeyCode(held.event.keyCode)) {
+                mode.continuePress(held.event)
+                heldKey?.continued = true
             } else {
-                // 짧게 눌러 스크롤 모드가 뜨기 전에 뗐으면 스크롤 모드에서 한 번 누른 것처럼 조금만 옮긴다
-                mode.tapPress(held)
+                // 짧게 눌러 스크롤 모드가 뜨기 전에 뗐으면 스크롤 모드에서 한 번 누른 것처럼 조금만 옮긴다.
+                // 먼저 띄운 모드에서 이어 스크롤하다 뗐으면 이미 움직였으니 더 옮기지 않는다.
+                if !held.continued { mode.tapPress(held.event) }
                 heldKey = nil
             }
         }

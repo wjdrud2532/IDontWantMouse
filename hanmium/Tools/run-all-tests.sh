@@ -19,7 +19,7 @@ run "웹 스크롤 영역 (scroll-fixtures, 시험 창이 다른 창 뒤에 뜸)
 run "Chrome 페이지 대상 (web-hints, 시험용 Chrome 이 뒤에 뜸)" Tools/web-hints.sh
 run "겹친 라벨 펼치기 (label-layout)" Tools/label-layout.sh
 run "겹친 라벨 펼치기 실제 페이지 (label-spread, 시험용 Chrome 이 뒤에 뜸)" Tools/label-spread.sh
-run "스크롤 모드 휠 자리 (nested-wheel, 시험용 Chrome 이 뒤에 뜸)" Tools/nested-wheel.sh
+run "스크롤 모드 휠 자리 (nested-wheel, 시험용 Chrome 을 구석 밖에 둠)" Tools/nested-wheel.sh
 # 앱 점검은 열려 있는 앱에 따라 결과가 바뀌므로 전에 확인한 앱 중 실행 중인 것만 본다(전부 보려면 Tools/check-apps.sh)
 apps=""
 for id in com.github.wez.wezterm com.microsoft.VSCode com.google.Chrome com.tinyspeck.slackmacgap com.apple.finder; do

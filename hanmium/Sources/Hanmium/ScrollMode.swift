@@ -484,7 +484,7 @@ final class ScrollMode: Mode {
             let f = s.scrollerFrame
             Log.write("휠 자리 [\(bundleID ?? "?")] 영역 \(index): 가운데 대신 \(s.empty ? "빈 띠" : "줄 끝") "
                 + "(\(Int(s.point.x)),\(Int(s.point.y))) · 스크롤 상자 \(s.scrollerClasses.first ?? "-") "
-                + "(\(Int(f.minX)),\(Int(f.minY)) \(Int(f.width))x\(Int(f.height)))")
+                + "(\(Int(f.minX)),\(Int(f.minY)) \(Int(f.width))x\(Int(f.height)))" + (s.note.map { " · \($0)" } ?? ""))
         }
         if target != nil {
             guard !same else { return }

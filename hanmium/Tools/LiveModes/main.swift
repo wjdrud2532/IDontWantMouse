@@ -233,6 +233,7 @@ let plan = [
     "라벨 모드 Shift+K → 뒤 탭 (⌘⇧]) 뒤 라벨 다시",
     "라벨 모드 ⌘W → 앱으로 넘기고 라벨 닫힘",
     "검색 ⇧Return → 새 탭(⌘⇧-클릭) 뒤 스크롤 모드",
+    "라벨에서 누른 j 를 다시 연 스크롤 모드가 또 쓰지 않음",
 ]
 var pass = 0, fail = 0, skipped = 0
 func showProgress(_ text: String) {
@@ -292,7 +293,11 @@ func run() throws {
     check("라벨에서 j 꾹 → 스크롤 모드 + 계속 스크롤", waitLog(scrollLog, after: n) && t.a + t.b > 150,
           "scrollTop a \(t.a) b \(t.b)")
 
-    // 3~6. 스크롤 모드 Shift+h l j k → 앱에 ⌘[ ⌘] ⌘⇧[ ⌘⇧] 를 넘기고 스크롤 모드를 다시 연다
+    // 3~6. 스크롤 모드 Shift+h l j k → 앱에 ⌘[ ⌘] ⌘⇧[ ⌘⇧] 를 넘기고 스크롤 모드를 다시 연다.
+    //      처음 다시 열 때 라벨에서 누른 채 넘어온 j 를 짧게 누른 것처럼 또 쓰면(2026-12-02 고침) 페이지가 70~90px 내려간다.
+    wait(0.3)
+    let beforeReopen = tops()
+    var afterReopen = beforeReopen
     for (key, name, want) in [(H, "Shift+H → 뒤로 (⌘[)", "⌘33"), (L, "Shift+L → 앞으로 (⌘])", "⌘30"),
                               (J, "Shift+J → 앞 탭 (⌘⇧[)", "⇧⌘33"), (K, "Shift+K → 뒤 탭 (⌘⇧])", "⇧⌘30")] {
         begin("스크롤 모드 " + name)
@@ -302,6 +307,7 @@ func run() throws {
         let reopened = waitLog(scrollLog, after: n, 2.0)
         _ = waitOverlays({ $0 > 0 })
         let got = takeReceived()
+        if key == H { wait(0.5); afterReopen = tops() }
         check("스크롤 모드 " + name, got == [want] && reopened, "시험 창이 받은 키 \(got), 다시 열림 \(reopened)")
     }
 
@@ -453,6 +459,11 @@ func run() throws {
     let scrolled = waitLog(scrollLog, after: s0, 2.5)
     check(plan[22], flowed && scrolled, "새 탭 기록 \(flowed), 스크롤 모드 열림 \(scrolled)")
     closeAll()
+
+    // 24. (3번에서 잰 것) 라벨에서 j 를 누른 채 넘어간 뒤 Shift+H 로 스크롤 모드를 다시 열었을 때 페이지가 그대로인지
+    begin(plan[23])
+    check(plan[23], afterReopen == beforeReopen,
+          "다시 열기 전 a \(beforeReopen.a) b \(beforeReopen.b) → 뒤 a \(afterReopen.a) b \(afterReopen.b)")
 }
 
 // --bar-preview <png>: 키를 보내지 않고 다른 창 뒤에 창을 띄워 진행 막대 모습만 찍는다(막대를 고칠 때 확인용)
