@@ -8,6 +8,8 @@ pub trait Shell {
     fn prepare(&self) -> zbus::Result<()>;
     fn windows(&self) -> zbus::Result<String>;
     fn activate(&self, id: u64) -> zbus::Result<()>;
+    fn monitors(&self) -> zbus::Result<String>;
+    fn label_metrics(&self, chars: &str) -> zbus::Result<String>;
     fn show_overlay(&self, json: &str) -> zbus::Result<()>;
     fn show_search(&self, json: &str) -> zbus::Result<()>;
     fn hide_overlay(&self) -> zbus::Result<()>;
@@ -62,6 +64,16 @@ impl Rect {
     pub fn intersects(&self, o: &Rect) -> bool {
         self.x < o.x + o.w && o.x < self.x + self.w && self.y < o.y + o.h && o.y < self.y + self.h
     }
+
+    pub fn core(&self) -> hanmium_core::label_layout::Rect {
+        hanmium_core::label_layout::Rect::new(self.x, self.y, self.w, self.h)
+    }
+}
+
+/// 확장이 알려 주는 모니터들
+pub fn parse_monitors(json: &str) -> Vec<Rect> {
+    let list: Value = serde_json::from_str(json).unwrap_or(Value::Null);
+    list.as_array().map(|a| a.iter().map(Rect::from_json).collect()).unwrap_or_default()
 }
 
 /// 확장이 알려 주는 창 하나

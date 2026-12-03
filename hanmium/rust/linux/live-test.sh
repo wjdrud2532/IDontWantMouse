@@ -152,6 +152,26 @@ search; sleep 1; typ zzzq; sleep 0.3; tap 28; sleep 0.4
 b=$(count "검색 닫음"); tap 1; sleep 0.4
 [ "$(count "검색 닫음")" -gt "$b" ]; ok $? "일치 없음: Return 은 무시, Esc 로 닫힘"
 
+# ── 휠 자리·라벨 펼치기 (맥판 2026-11-18 과 같게) ──
+# 22. 웹 영역은 스크롤 상자 가장자리의 빈 띠로 휠을 보낸다: 대화 안 작은 상자(.out)가 휠을 가로채지 않는다.
+#     시험 페이지 제목 = "m(대화) s(옆 창) i(안쪽 상자들)" scrollTop. 먼저 예전처럼 가운데로 보내 문제가 나는지 본다.
+ptitle() { $S run target/debug/hanmium windows | grep -o 'm[0-9]* s[0-9]* i[0-9]*' | head -1; }
+num() { echo "$1" | sed -E "s/.*$2([0-9]+).*/\1/"; }
+$S chrome "file://$PWD/linux/testpages/nested.html"; sleep 3
+$S call Activate "$(win 'm0 s0')" >/dev/null; sleep 0.5
+read ax ay aw ah <<<"$($S run target/debug/hanmium areas | grep '^  1 ' | grep -o '([0-9]*,[0-9]* [0-9]*x[0-9]*)' | tr -d '()' | tr ',x' '  ')"
+for i in $(seq 1 15); do $S call Scroll "$((ax + aw/2)).0" "$((ay + ah/2)).0" 0.0 5.0 >/dev/null; sleep 0.03; done; sleep 0.5
+t0=$(ptitle); k 29 true; tap 19; k 29 false; sleep 2      # Ctrl+R: 처음 상태로
+scroll; sleep 1; hold 36 1.2; sleep 0.6; t1=$(ptitle); tap 1; sleep 0.3
+[ "$(num "$t0" i)" -gt 0 ] && [ "$(num "$t1" m)" -ge 800 ] && [ "$(num "$t1" i)" = 0 ] && grep -q "휠 자리 .*빈 띠" $L
+ok $? "휠 자리: 가운데로 보내면 안쪽 상자가 가로챔($t0) → 스크롤 모드 j 는 대화만($t1)"
+# 23. 겹친 라벨 펼치기: 가동률 막대(칸 96개) 라벨을 위아래로 옮긴다
+$S chrome "file://$HOME/Hanmium/Tools/WebHints/dense.html"; sleep 3
+$S call Activate "$(win '촘촘한')" >/dev/null; sleep 0.5
+press; sleep 1.2; esc; sleep 0.3
+spread=$(grep "라벨 펼치기" $L | tail -1); moved=$(echo "$spread" | sed -E 's/.*중 ([0-9]+)개를 옮김.*/\1/')
+[ "${moved:-0}" -ge 96 ]; ok $? "라벨 펼치기: ${spread#*: }"
+
 grep -E "오류|못함|못했" $L | head -3
 $S stop >/dev/null
 echo "통과 $pass · 실패 $fail"

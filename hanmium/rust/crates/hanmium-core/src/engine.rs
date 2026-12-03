@@ -53,6 +53,8 @@ struct Active {
     interrupted: bool,
     /// mandatory 로 쓴 수정키(내보내는 키에서 뺀다)
     strip: Mods,
+    /// 누른 키보드 연결 하나를 가리키는 번호(맥 HID 서비스, 리눅스 evdev 장치, 모르면 0). 그 키보드가 끊기면 뗀 것으로 친다.
+    source: u64,
 }
 
 pub struct Engine {
@@ -123,9 +125,43 @@ impl Engine {
     /// physical: 실제로 누른 키. 키보드별 바꾸기를 거친 키로 규칙을 맞추고, 누른 상태는 실제 키로 기억한다(뗄 때 같은 키로 온다).
     pub fn key_down_from(&mut self, physical: Key, mods: Mods, repeat: bool, time: f64,
                          device: Option<KeySource>) -> Vec<Output> {
+        self.key_down_at(physical, mods, repeat, time, device, 0)
+    }
+
+    /// key_down_from 에 누른 키보드 연결(source, [`Engine::release_keys`])까지 기억한다
+    pub fn key_down_at(&mut self, physical: Key, mods: Mods, repeat: bool, time: f64, device: Option<KeySource>,
+                       source: u64) -> Vec<Output> {
         if repeat || self.active.contains_key(&physical) {
             return self.repeat_key(physical);
         }
+        let out = self.press(physical, mods, time, device);
+        if let Some(a) = self.active.get_mut(&physical) {
+            a.source = source;
+        }
+        out
+    }
+
+    /// 끊긴 키보드(source)에서 누르고 있던 키를 뗀 것으로 친다. 블루투스 키보드가 키를 누른 채 연결이 끊겼다 다시 붙으면
+    /// 떼기가 오지 않아, ₩ 레이어가 켜진 채 h j k l 이 계속 화살표가 됐다(맥판 2026-11-16). 혼자 누르기(to_if_alone)는
+    /// 내보내지 않는다. 돌려주는 둘째 값은 뗀 것으로 친 키 수. 맥판 KeyboardEngine.releaseKeys 와 같다.
+    pub fn release_keys(&mut self, source: u64, time: f64) -> (Vec<Output>, usize) {
+        if source == 0 {
+            return (vec![], 0);
+        }
+        let mut keys: Vec<Key> = self.active.iter().filter(|(_, a)| a.source == source).map(|(k, _)| *k).collect();
+        keys.sort();
+        let mut out = vec![];
+        for k in &keys {
+            if let Some(a) = self.active.get_mut(k) {
+                a.interrupted = true;
+            }
+            let mods = self.last_mods;
+            out.extend(self.key_up(*k, mods, time).into_iter().filter(|o| *o != Output::Pass));
+        }
+        (out, keys.len())
+    }
+
+    fn press(&mut self, physical: Key, mods: Mods, time: f64, device: Option<KeySource>) -> Vec<Output> {
         self.interrupt();
         self.device = device;
         let key = device.and_then(|d| self.rules.device_keys.get(&d.id)?.get(&physical).copied()).unwrap_or(physical);

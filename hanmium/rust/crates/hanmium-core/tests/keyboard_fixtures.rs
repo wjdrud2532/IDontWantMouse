@@ -1,4 +1,4 @@
-//! 키보드 규칙 엔진 회귀 시험. 맥판(Tools/KeyboardFixtures/main.swift)의 46개를 그대로 옮겼다. 같은 규칙 파일
+//! 키보드 규칙 엔진 회귀 시험. 맥판(Tools/KeyboardFixtures/main.swift)의 것을 그대로 옮겼다(0b·9-1 은 2026-11-18). 같은 규칙 파일
 //! (Tools/KeyboardFixtures/rules.json)에 키 입력을 차례로 넣고 내보내는 것이 맞는지 본다.
 //! 맥판과 다른 점: 화살표에 붙는 fn·숫자패드 같은 맥 고유 플래그는 코어가 아니라 백엔드가 붙이므로 기대값에 없다.
 
@@ -59,6 +59,19 @@ fn keyboard_fixtures() {
     let mut c = Check { count: 0, failures: vec![] };
     let g = "grave_accent_and_tilde";
 
+    // 0b. 떼기를 놓친 키(블루투스 키보드가 누른 채 끊겼다 붙음): 그 키보드 연결이 사라지면 뗀 것으로 친다.
+    //     ₩ 레이어가 풀려 h 는 그대로, 혼자 누르기 ₩ 는 나가지 않는다. 다른 키보드의 키는 그대로.
+    {
+        let mut e = engine();
+        e.key_down_at(k(g), N, false, 0.0, None, 7);
+        c.expect("다른 키보드가 끊김: 그대로", e.release_keys(9, 0.1).0, vec![]);
+        c.expect("₩ + h → ←", e.key_down_at(k("h"), N, false, 0.1, None, 7), vec![key("left_arrow", true, N)]);
+        c.expect("₩ 키보드가 끊김: ← 떼고 ₩ 도 뗀 것으로", e.release_keys(7, 0.2).0, vec![key("left_arrow", false, N)]);
+        c.expect("₩ 레이어가 풀려 h 그대로", e.key_down_at(k("h"), N, false, 0.3, None, 8), vec![Output::Pass]);
+        e.key_up(k("h"), N, 0.4);
+        c.expect("뒤늦게 온 ₩ 떼기는 그냥 보냄", e.key_up(k(g), N, 0.5), vec![Output::Pass]);
+        c.expect("모르는 연결(0)은 아무것도 안 함", e.release_keys(0, 0.6).0, vec![]);
+    }
     // 1. ₩ 만 짧게: 뗄 때 ₩
     {
         let mut e = engine();
@@ -153,6 +166,30 @@ fn keyboard_fixtures() {
         c.expect("Space 혼자 뗌", e.key_up(k("spacebar"), N, 0.6), vec![key("spacebar", true, N), key("spacebar", false, N)]);
         c.expect("Space 뗀 뒤 h → ⌥←(단어)가 아니라 ←", e.key_down(k("h"), N, false, 0.7), vec![key("left_arrow", true, N)]);
     }
+    // 9-1. ₩ + Space + ⌫ → ⌥⌫ (단어 지우기, 꾹 누르면 ⌥⌫ 반복). 오른쪽 ⇧, Space 보다 먼저 누른 ⇧ 도 선택.
+    //      (맥판의 0x100·장치 비트 같은 실제 키보드 플래그는 리눅스 Mods 에 없어서 왼쪽·오른쪽 ⇧ 만 본다)
+    {
+        let mut e = engine();
+        e.key_down(k(g), N, false, 0.0);
+        e.key_down(k("spacebar"), N, false, 0.1);
+        c.expect("₩+Space+⌫", e.key_down(k("delete_or_backspace"), N, false, 0.2),
+                 vec![key("delete_or_backspace", true, LALT)]);
+        c.expect("₩+Space+⌫ 꾹", e.key_down(k("delete_or_backspace"), N, true, 0.6),
+                 vec![Output::Key { key: k("delete_or_backspace"), down: true, mods: LALT, repeat: true }]);
+        c.expect("₩+Space+⌫ 뗌", e.key_up(k("delete_or_backspace"), N, 0.7), vec![key("delete_or_backspace", false, LALT)]);
+        let word = LALT | LSHIFT | Mods::RSHIFT;
+        e.modifiers_changed(LSHIFT);
+        c.expect("₩+Space+왼⇧h", e.key_down(k("h"), LSHIFT, false, 0.8), vec![key("left_arrow", true, word)]);
+        e.key_up(k("h"), LSHIFT, 0.9);
+        e.modifiers_changed(Mods::RSHIFT);
+        c.expect("₩+Space+오른⇧h → ⌥⇧←", e.key_down(k("h"), Mods::RSHIFT, false, 1.0),
+                 vec![key("left_arrow", true, LALT | Mods::RSHIFT)]);
+        e.key_up(k("h"), Mods::RSHIFT, 1.1);
+        e.key_up(k("spacebar"), Mods::RSHIFT, 1.2);
+        e.modifiers_changed(LSHIFT);
+        c.expect("⇧ 를 먼저 누르고 Space", e.key_down(k("spacebar"), LSHIFT, false, 1.3), vec![]);
+        c.expect("⇧ 먼저 + Space + h → ⌥⇧←", e.key_down(k("h"), LSHIFT, false, 1.4), vec![key("left_arrow", true, word)]);
+    }
     // 10. ⇧₩ 짧게 → ~ (⇧ 는 optional any 라 그대로)
     {
         let mut e = engine();
@@ -184,7 +221,7 @@ fn keyboard_fixtures() {
     }
     println!("키보드 규칙 시험 {}개 중 실패 {}개", c.count, c.failures.len());
     assert!(c.failures.is_empty(), "{}", c.failures.join("\n"));
-    assert_eq!(c.count, 46, "맥판과 같은 46개");
+    assert_eq!(c.count, 59, "맥판 기본 시험과 같은 것 59개");
 }
 
 // 맥판 0번: 키보드별 바꾸기(키보드 A: ISO 로 보여 왼쪽 위가 § 인 키보드, § → ₩)·키보드 조건(device_if).

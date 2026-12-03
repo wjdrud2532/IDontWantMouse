@@ -17,13 +17,15 @@ rust/
 |---|---|---|
 | `keys` | Karabiner key_code 이름(`Key`), 왼쪽·오른쪽 수정키(`Mods`, option=Alt, command=Super) | 됨 |
 | `rules` | Karabiner 규칙 JSON 읽기, 지원 안 하는 것 표시 | 됨 |
-| `engine` | 키보드 규칙 엔진 (맥판 KeyboardEngine 과 같은 뜻) | 됨, 맥판 시험 46개 통과(맥·jkhan) |
+| `engine` | 키보드 규칙 엔진 (맥판 KeyboardEngine 과 같은 뜻) | 됨, 맥판 시험 59개 통과(맥·jkhan) |
 | `modsync` | 수정키를 실제로 눌렀다 떼서 맞추기 (리눅스 uinput·윈도우 SendInput 용) | 됨 |
 | `mousekeys` | mouse_key 포인터·휠 이동량 | 됨 |
 | `labels` | Vimium 방식 라벨 글자 | 됨 |
 | `scroll_names` | 웹 클래스·id 이름으로 스크롤 상자 알아보기 (맥판 marksScroller 이식) | 됨 |
 | `devices` | 키보드별 설정(그 키보드에서만 바꿀 키, 규칙 적용 안 함), 조건 `device_if`·`device_unless` (맥판 KeyboardDevices) | 됨, 맥판 시험 15개 옮김 |
 | `search` | 검색 모드 찾기: 완전 3·앞부분 2·포함 1 점수, 같으면 위·왼쪽 (맥판 ClickMode.score) | 됨 |
+| `label_layout` | 겹친 라벨 펼치기: 글자를 가릴 만큼 겹친 라벨만 대상 위아래(좌우) 빈 줄로 옮기고 선으로 잇기 (맥판 LabelLayout) | 됨, 맥판 시험 9개 옮김·결과 대조 |
+| `wheel_spot` | 웹 스크롤 영역의 휠 자리: 스크롤 상자 가장자리 빈 띠 고르기 (맥판 WheelSpot, 자리 찾기는 백엔드) | 됨 |
 | 모드 상태 기계 (라벨·검색·스크롤), WezTerm 배치, 설정 | | 할 일 (지금은 리눅스 백엔드 안에) |
 
 ### 리눅스 백엔드 — GNOME Wayland 에서 막히는 것과 푸는 방법
@@ -41,9 +43,10 @@ rust/
 | 시험 | jkhan 에서 사용자 세션과 따로 **headless gnome-shell** (`--headless --virtual-monitor`, XDG 폴더 따로)을 띄워 그 안에서 앱·확장·데몬을 돌리고 확장으로 화면을 찍는다 |
 
 ## 시험
-- `cargo test` (rust/): 코어 단위 시험 + `tests/keyboard_fixtures.rs` (맥판 46개).
+- `cargo test` (rust/): 코어 단위 시험 + `tests/keyboard_fixtures.rs` (맥판 59개) + `tests/label_layout.rs` (맥판 라벨 펼치기 9개).
 - 리눅스 실제 키 시험: `linux/live-test.sh` (jkhan 에서, 사용자 세션과 따로 띄운 headless GNOME). 시험 페이지 `linux/testpages/`.
 - 손으로 볼 때: `linux/scroll-probe.sh pos|state|tap|combo …` (시험 세션 안), `hanmium areas`(스크롤 영역과 위치),
+  `hanmium spots`(영역마다 휠 자리), `hanmium hit X Y …`(그 자리에서 맞은 요소와 조상),
   확장 `State()`(포커스 창·키 포커스·포인터 아래·현황 여부). 시험 세션에서 띄운 앱만 끄기: `test-session.sh kill 이름`.
 
 ## 진행 기록
@@ -94,6 +97,19 @@ rust/
   Ctrl-클릭, Alt 두 번), Esc 닫기. 설명은 대상마다 동시에 묻는다. `live-test.sh` 24개 통과(검색 4개 추가: Alt+/ 열림,
   alpha → Tab → Return 둘째 누름, 여러 낱말 → 링크 따라감, 라벨 / → 검색 → Esc, 일치 없음 Return 무시). 시험 세션에는 입력기가
   없어 한글 입력은 실제 세션에서 아직 안 봄.
+
+- 2026-11-18: **맥판 2026-11-18 커밋을 옮김.**
+  - 키보드 엔진: 끊긴 키보드에서 누르고 있던 키를 뗀 것으로 치기(`Engine::key_down_at` 에 키보드 연결 번호, `release_keys`).
+    맥판 시험 0b·9-1(₩+Space+⌫ → ⌥⌫, 오른쪽 ⇧, Space 보다 먼저 누른 ⇧) 13개 추가, 59개 통과. 리눅스 키 바꾸기(evdev)가
+    생기면 장치가 사라질 때 `release_keys` 를 부른다.
+  - 라벨: 대상 정가운데에 두고(맥판과 같게, 전에는 왼쪽 끝) 겹친 라벨 펼치기. 라벨 크기는 확장의 `LabelMetrics`(글자마다 폭 —
+    St 는 잴 때마다 정수로 올려서 10번 늘어놓고 잰다), 모니터는 `Monitors`. 선은 St.DrawingArea(cairo). 라벨이 폭이 조금 모자라도
+    '…' 로 줄이지 않게 했다. 친 글자 흐리게가 안 되던 것(표시 이름까지 대문자로 바꿔 Pango 가 못 읽음)도 고침.
+  - 스크롤 모드: 웹 영역은 스크롤 상자 가장자리 빈 띠로 휠(`A11y::wheel_spot`). Chromium 은 AT-SPI 자리 찾기도 첫 답이 틀려서
+    두 번 묻는다. 영역 요소가 웹 문서 자체면(Chrome 페이지) 영역 요소로 쓰지 않는다(맥판 Chrome 영역 요소는 문서 바깥).
+  - `live-test.sh` 26개 통과(휠 자리, 라벨 펼치기 추가). 라벨 띄움 중앙 48ms·최대 74ms 그대로.
+  - 옮기지 않은 것: Chrome 페이지 스크립트(Vimium 규칙) — 리눅스 Chrome 에는 AppleScript 가 없어 페이지에서 스크립트를 돌릴 길이
+    없다(Chrome 확장 + 네이티브 메시징이 필요). 영역 이동 물방울 움직임·유리 — 리눅스판 테두리는 아직 움직임·유리가 없다.
 
 ## 다음
 1. 키 바꾸기: evdev + uinput (사용자가 sudo 로 input 그룹 추가 한 번). 코어 엔진·키보드별 설정(`devices`, 리눅스는 수정키도

@@ -5,7 +5,9 @@
 //   State()              시험용: 포커스 창, 키 포커스, 포인터 아래 액터, 현황 여부, 모달(JSON)
 //   Activate(id)         그 창을 앞으로
 //   Windows()            보이는 창 목록(JSON): id·pid·앱 id·제목·틀·버퍼 사각형·포커스, 앞에서 뒤 순서
-//   ShowOverlay(json)    라벨·사각형·번호를 모든 창 위에 그린다. 다시 부르면 바꿔 그린다.
+//   Monitors()           모니터 사각형들(JSON) — 라벨을 화면 안에 두고 펼칠 자리를 고를 때
+//   LabelMetrics(chars)  라벨 크기(JSON): 글자마다 폭, 둘레 여백, 높이. 데몬이 라벨 자리를 계산한다(겹친 라벨 펼치기).
+//   ShowOverlay(json)    라벨·선·사각형·번호를 모든 창 위에 그린다. 다시 부르면 바꿔 그린다.
 //   ShowSearch(json)     검색 칸(입력기로 한글도) + 상태 줄. 친 글자는 Key 신호 {"search": 글자}, Tab·↑·↓·Return·Esc 는
 //                        보통 Key 신호로 보낸다. Grab(true) 뒤에 부른다.
 //   HideOverlay()
@@ -41,6 +43,8 @@ const IFACE = `<node><interface name="org.hanmium.Shell">
   <method name="State"><arg type="s" direction="out" name="json"/></method>
   <method name="Windows"><arg type="s" direction="out" name="json"/></method>
   <method name="Activate"><arg type="t" direction="in" name="id"/></method>
+  <method name="Monitors"><arg type="s" direction="out" name="json"/></method>
+  <method name="LabelMetrics"><arg type="s" direction="in" name="chars"/><arg type="s" direction="out" name="json"/></method>
   <method name="ShowOverlay"><arg type="s" direction="in" name="json"/></method>
   <method name="ShowSearch"><arg type="s" direction="in" name="json"/></method>
   <method name="KeyFocus"><arg type="b" direction="in" name="on"/><arg type="b" direction="out"/></method>
@@ -65,6 +69,18 @@ const IFACE = `<node><interface name="org.hanmium.Shell">
 </interface></node>`;
 
 const now = () => GLib.get_monotonic_time();
+
+// 라벨: 바탕·테두리는 바깥 상자(St.Bin)가, 글자는 안의 St.Label 이 가운데에. 데몬이 정한 크기(LabelMetrics 로 잰 것)로 그린다.
+const LABEL_BOX = 'background-color: rgba(255,214,10,0.95); padding: 1px 5px; border-radius: 5px; border: 1px solid rgba(0,0,0,0.35);';
+const LABEL_TEXT = 'color: #1c1c1e; font-weight: 800; font-size: 13px;';
+
+function labelActor() {
+    const text = new St.Label({style: LABEL_TEXT, x_align: Clutter.ActorAlign.CENTER, y_align: Clutter.ActorAlign.CENTER});
+    // 폭이 1px 모자라도 글자를 '…' 로 줄이지 않는다
+    text.clutter_text.ellipsize = 0;
+    const box = new St.Bin({style: LABEL_BOX, child: text});
+    return [box, text];
+}
 
 /// 스크롤 모드의 움직임. 맥판 ScrollDriver 와 같은 모형: 누르고 있는 키의 목표 속도로 지수적으로 다가가고(가속·감속 시간 상수),
 /// d/u 는 반 페이지를 ease-out 으로 나눠 보내다 누르고 있으면 계속 스크롤로 넘긴다. 화면 프레임(Clutter.Timeline)마다 계산해서
@@ -348,6 +364,30 @@ class Service {
             Main.activateWindow(w);
     }
 
+    Monitors() {
+        return JSON.stringify(Main.layoutManager.monitors.map(m => ({x: m.x, y: m.y, w: m.width, h: m.height})));
+    }
+
+    // 라벨 크기 재기: chars 의 글자마다 폭(advance), 글자 없는 라벨의 폭(pad: 둘레 여백·테두리), 높이. 라벨 폭 =
+    // pad + 글자 폭의 합. St 는 잴 때마다 정수로 올려서 한 글자씩 재면 모자라므로 10번 늘어놓고 잰 것을 10 으로 나눈다.
+    LabelMetrics(chars) {
+        const [box, text] = labelActor();
+        box.opacity = 0;
+        Main.uiGroup.add_child(box);
+        const width = t => {
+            text.text = t;
+            return box.get_preferred_width(-1)[1];
+        };
+        const pad = width('');
+        const advance = {};
+        for (const c of chars)
+            advance[c] = (width(c.repeat(10)) - pad) / 10;
+        text.text = chars.slice(0, 1) || 'A';
+        const height = box.get_preferred_height(-1)[1];
+        box.destroy();
+        return JSON.stringify({pad, height, advance});
+    }
+
     _ensureOverlay() {
         if (this._overlay)
             return this._overlay;
@@ -364,7 +404,35 @@ class Service {
         return this._overlay;
     }
 
-    // spec: {labels:[{x,y,text,typed}], rects:[{x,y,w,h,kind,focused}], badges:[{x,y,text,dim}]}
+    // [[x1, y1, x2, y2], …] (x2·y2 가 대상 쪽) 을 그린 액터. 선들을 감싸는 크기만큼만 만든다.
+    _leaders(lines) {
+        const xs = lines.flatMap(l => [l[0], l[2]]), ys = lines.flatMap(l => [l[1], l[3]]);
+        const x0 = Math.floor(Math.min(...xs)) - 4, y0 = Math.floor(Math.min(...ys)) - 4;
+        const w = Math.ceil(Math.max(...xs)) + 4 - x0, h = Math.ceil(Math.max(...ys)) + 4 - y0;
+        const area = new St.DrawingArea({x: x0, y: y0, width: w, height: h});
+        area.connect('repaint', a => {
+            const cr = a.get_context();
+            cr.setLineCap(1);  // 둥근 끝
+            for (const [x1, y1, x2, y2] of lines) {
+                const [ax, ay, bx, by] = [x1 - x0, y1 - y0, x2 - x0, y2 - y0];
+                cr.setSourceRGBA(1, 1, 1, 0.75);
+                cr.setLineWidth(3);
+                cr.moveTo(ax, ay); cr.lineTo(bx, by); cr.stroke();
+                cr.setSourceRGBA(0.11, 0.11, 0.12, 0.85);
+                cr.setLineWidth(1);
+                cr.moveTo(ax, ay); cr.lineTo(bx, by); cr.stroke();
+                cr.setSourceRGBA(1, 1, 1, 0.75);
+                cr.arc(bx, by, 2.5, 0, 2 * Math.PI); cr.fill();
+                cr.setSourceRGBA(0.11, 0.11, 0.12, 1);
+                cr.arc(bx, by, 1.5, 0, 2 * Math.PI); cr.fill();
+            }
+            cr.$dispose();
+        });
+        return area;
+    }
+
+    // spec: {labels:[{x,y,w,h,text,typed}], leaders:[[x1,y1,x2,y2]], rects:[{x,y,w,h,kind,focused}], badges:[{x,y,text,dim}]}
+    //   라벨 w·h 가 있으면 그 크기로(데몬이 겹친 라벨을 펼친 자리), 없으면 글자에 맞게
     //   kind: border(스크롤 영역) · slab(다른 영역 바탕) · match(검색 결과, focused 는 굵게)
     ShowOverlay(json) {
         const spec = JSON.parse(json);
@@ -381,18 +449,22 @@ class Service {
                     : 'border: 2px solid rgba(64,156,255,0.5); border-radius: 5px;';
             o.add_child(new St.Widget({x: r.x, y: r.y, width: r.w, height: r.h, style}));
         }
+        // 옮긴 라벨과 대상을 잇는 선(맥판 Draw.leader): 밝은 테두리를 깔고 라벨 글자색으로, 대상 쪽 끝에 작은 점. 라벨 아래에 그린다.
+        if (spec.leaders?.length)
+            o.add_child(this._leaders(spec.leaders));
         for (const l of spec.labels ?? []) {
             const typed = l.typed ?? 0;
-            const text = typed > 0
-                ? `<span alpha="45%">${GLib.markup_escape_text(l.text.slice(0, typed), -1)}</span>${GLib.markup_escape_text(l.text.slice(typed), -1)}`
-                : GLib.markup_escape_text(l.text, -1);
-            const label = new St.Label({
-                style: 'background-color: rgba(255,214,10,0.95); color: #1c1c1e; font-weight: 800; font-size: 13px;'
-                    + ' padding: 1px 5px; border-radius: 5px; border: 1px solid rgba(0,0,0,0.35);',
-            });
-            label.clutter_text.set_markup(text.toUpperCase());
-            label.set_position(Math.round(l.x), Math.round(l.y));
-            o.add_child(label);
+            // 대문자로 바꾼 뒤 표시를 붙인다(표시 이름 span 까지 대문자가 되면 Pango 가 읽지 못한다)
+            const label = l.text.toUpperCase();
+            const markup = typed > 0
+                ? `<span alpha="45%">${GLib.markup_escape_text(label.slice(0, typed), -1)}</span>${GLib.markup_escape_text(label.slice(typed), -1)}`
+                : GLib.markup_escape_text(label, -1);
+            const [box, text] = labelActor();
+            text.clutter_text.set_markup(markup);
+            box.set_position(Math.round(l.x), Math.round(l.y));
+            if (l.w && l.h)
+                box.set_size(l.w, l.h);
+            o.add_child(box);
         }
         for (const b of spec.badges ?? []) {
             const badge = new St.Label({

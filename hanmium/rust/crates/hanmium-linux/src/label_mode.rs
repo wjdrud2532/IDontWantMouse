@@ -3,9 +3,12 @@
 
 use crate::a11y::{A11y, Origin, Target};
 use crate::evdev_keys;
-use crate::shell::{self, ShellProxy, Window};
+use crate::shell::{self, Rect, ShellProxy, Window};
+use hanmium_core::label_layout::{self as layout, Item};
 use hanmium_core::labels;
 use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::sync::OnceLock;
 use std::time::Instant;
 
 pub type Res<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
@@ -25,6 +28,45 @@ pub struct LabelMode {
     targets: Vec<Target>,
     names: Vec<String>,
     typed: String,
+    window: Rect,
+    monitors: Vec<Rect>,
+    metrics: &'static Metrics,
+    noted: bool,
+}
+
+/// 라벨 크기(확장의 LabelMetrics 로 한 번 잰다): 폭 = pad + 글자 폭의 합을 올린 것 + 1 (글자 쌍 간격 여유)
+pub struct Metrics {
+    pad: f64,
+    height: f64,
+    advance: HashMap<char, f64>,
+}
+
+impl Metrics {
+    fn size(&self, text: &str) -> (f64, f64) {
+        let w: f64 = text.chars().map(|c| self.advance.get(&c).copied().unwrap_or(10.0)).sum();
+        ((self.pad + w).ceil() + 1.0, self.height)
+    }
+}
+
+static METRICS: OnceLock<Metrics> = OnceLock::new();
+
+/// 라벨 크기. 처음 한 번 확장에 묻는다(글꼴은 셸 테마라 데몬이 직접 재지 못한다). 확장이 못 재면 어림값.
+async fn metrics(shell: &ShellProxy<'_>) -> &'static Metrics {
+    if let Some(m) = METRICS.get() {
+        return m;
+    }
+    let chars: String = ('A'..='Z').collect();
+    let measured = shell.label_metrics(&chars).await.ok().and_then(|j| serde_json::from_str::<Value>(&j).ok()).and_then(|v| {
+        let advance = v["advance"].as_object()?.iter()
+            .filter_map(|(k, w)| Some((k.chars().next()?, w.as_f64()?)))
+            .collect::<HashMap<_, _>>();
+        Some(Metrics { pad: v["pad"].as_f64()?, height: v["height"].as_f64()?, advance })
+    });
+    let m = measured.unwrap_or_else(|| {
+        eprintln!("라벨 크기를 재지 못해 어림값을 씀");
+        Metrics { pad: 13.0, height: 22.0, advance: HashMap::new() }
+    });
+    METRICS.get_or_init(|| m)
 }
 
 /// 포커스가 있는 창, 없으면 맨 앞 창
@@ -61,27 +103,65 @@ impl LabelMode {
         }
         let alphabet = labels::alphabet(labels::DEFAULT_ALPHABET);
         let names = labels::make(targets.len(), &alphabet);
-        let mode = LabelMode { targets, names, typed: String::new() };
-        shell.show_overlay(&mode.overlay()).await?;
+        let monitors = shell::parse_monitors(&shell.monitors().await.unwrap_or_default());
+        let metrics = metrics(shell).await;
+        let mut mode = LabelMode { targets, names, typed: String::new(), window: window.frame, monitors, metrics,
+                                   noted: false };
+        let spec = mode.overlay();
+        let laid = started.elapsed().as_millis();
+        shell.show_overlay(&spec).await?;
+        let drawn = started.elapsed().as_millis();
         if !shell.grab(true).await? {
             shell.hide_overlay().await?;
             return Err("키보드를 잡지 못했습니다".into());
         }
-        println!("라벨 모드 [{}]: 대상 {}개(노드 {visited}개) 찾기 {found}ms · 띄움 {}ms", window.title,
-                 mode.targets.len(), started.elapsed().as_millis());
+        println!("라벨 모드 [{}]: 대상 {}개(노드 {visited}개) 찾기 {found}ms · 자리 {}ms · 그리기 {}ms · 띄움 {}ms", window.title,
+                 mode.targets.len(), laid - found, drawn - laid, started.elapsed().as_millis());
         Ok(mode)
     }
 
-    fn overlay(&self) -> String {
+    /// 라벨은 대상의 보이는 부분 가운데에 둔다(맥판과 같다). 다른 라벨의 글자를 가릴 만큼 겹친 라벨만 대상 위아래 빈 줄로
+    /// 옮기고 선으로 잇는다(hanmium_core::label_layout, 맥판 LabelLayout). 모니터마다 따로 놓는다. 누르는 자리는 그대로다.
+    fn overlay(&mut self) -> String {
         let typed = self.typed.chars().count();
-        let labels: Vec<Value> = self
-            .targets
-            .iter()
-            .zip(&self.names)
-            .filter(|(_, n)| n.starts_with(&self.typed))
-            .map(|(t, n)| json!({"x": t.rect.x, "y": t.rect.y + (t.rect.h - 18.0).max(0.0) / 2.0, "text": n, "typed": typed}))
-            .collect();
-        json!({ "labels": labels }).to_string()
+        let screens: Vec<Rect> = if self.monitors.is_empty() { vec![self.window] } else { self.monitors.clone() };
+        let mut labels: Vec<Value> = vec![];
+        let mut leaders: Vec<Value> = vec![];
+        let (mut crowded, mut moved, mut stuck) = (0, 0, 0);
+        for screen in &screens {
+            let bounds = screen.core();
+            let mut shown = vec![];
+            let mut items = vec![];
+            for (i, t) in self.targets.iter().enumerate() {
+                if !self.names[i].starts_with(&self.typed) {
+                    continue;
+                }
+                let target = t.rect.clip(&self.window).core();
+                let anchor = target.center();
+                if !bounds.contains(anchor) {
+                    continue;
+                }
+                let size = self.metrics.size(&self.names[i].to_uppercase());
+                shown.push(i);
+                items.push(Item { frame: layout::centered(size, anchor, &bounds), anchor, target });
+            }
+            let placed = layout::place(&items, &[], &bounds);
+            (crowded, moved, stuck) = (crowded + placed.crowded, moved + placed.moved(), stuck + placed.stuck);
+            for (n, &i) in shown.iter().enumerate() {
+                let f = placed.frames[n];
+                labels.push(json!({"x": f.x, "y": f.y, "w": f.w, "h": f.h, "text": self.names[i], "typed": typed}));
+            }
+            for (_, l) in &placed.leaders {
+                leaders.push(json!([l.from.x, l.from.y, l.to.x, l.to.y]));
+            }
+        }
+        // 처음 그릴 때 한 번, 펼쳤으면 남긴다
+        if !self.noted && crowded > 0 {
+            println!("라벨 펼치기: 글자를 가리던 라벨 {crowded}개 중 {moved}개를 옮김{}",
+                     if stuck > 0 { format!(", 빈 자리가 없어 {stuck}개는 가운데 그대로") } else { String::new() });
+        }
+        self.noted = true;
+        json!({ "labels": labels, "leaders": leaders }).to_string()
     }
 
     /// 확장이 보낸 키 하나(JSON). 고르거나 닫으면 Done.

@@ -3,6 +3,8 @@
 //!   hanmium windows                 확장이 아는 창 목록
 //!   hanmium dump                    앞 창의 클릭 대상 (AT-SPI)
 //!   hanmium areas                   앞 창의 스크롤 영역과 지금 스크롤 위치 표시값(시험용)
+//!   hanmium spots                   앞 창의 스크롤 영역마다 휠을 보낼 자리(웹이면 빈 띠, 맥판 Tools/wheel-spots.sh)
+//!   hanmium hit X Y [X Y …]         그 화면 좌표에서 맞은 요소와 조상들(차례로, 자리 찾기 확인용)
 //!   hanmium labels                  라벨 모드 한 번(시험용)
 //!   단축키: labels(라벨)·search(검색)·scroll(스크롤). 라벨에서 / 는 검색, j·k 는 스크롤.
 //!   창 좌표 원점은 앱이 알려 주는 창 크기로 고른다(--frame·--buffer 로 고정).
@@ -38,9 +40,11 @@ async fn main() {
         Some("windows") => windows().await,
         Some("dump") => dump(origin).await,
         Some("areas") => areas(origin).await,
+        Some("spots") => spots(origin).await,
+        Some("hit") => hit(origin, &args[1..]).await,
         Some("labels") => labels_once(origin).await,
         _ => {
-            eprintln!("사용법: hanmium run | windows | dump | areas | labels  [--frame|--buffer]");
+            eprintln!("사용법: hanmium run | windows | dump | areas | spots | labels  [--frame|--buffer]");
             std::process::exit(2);
         }
     };
@@ -93,6 +97,59 @@ async fn areas(origin: Origin) -> Res<()> {
         let mark = a.scroll_mark(area).await;
         println!("  {} {:?} {:?} ({:.0},{:.0} {:.0}x{:.0}) 위치 {}", i + 1, area.role, area.name, area.rect.x, area.rect.y,
                  area.rect.w, area.rect.h, mark.map(|m| m.to_string()).unwrap_or("-".into()));
+    }
+    Ok(())
+}
+
+async fn spots(origin: Origin) -> Res<()> {
+    let (_s, shell) = connect().await?;
+    let a = A11y::new().await?;
+    let window = front_window(&shell).await?;
+    let app = a.app_for_pid(window.pid).await.ok_or("앱을 접근성 버스에서 찾지 못함")?;
+    let top = a.window_for(&app, &window).await.ok_or("창을 접근성 트리에서 찾지 못함")?;
+    a.wake(&[&app, &top]).await;
+    let (found, _) = a.scroll_areas(&top, &window, origin).await;
+    let chromium = a.toolkit(&app).await.to_ascii_lowercase().contains("chrom");
+    println!("창 {} — 스크롤 영역 {}개", window.title, found.len());
+    for (i, area) in found.iter().enumerate() {
+        let started = Instant::now();
+        let spot = a.wheel_spot(&top, area, chromium).await;
+        let ms = started.elapsed().as_millis();
+        let (cx, cy) = area.rect.center();
+        match spot {
+            Some(s) => {
+                let f = s.scroller.frame;
+                println!("  {} ({:.0},{:.0} {:.0}x{:.0}): 가운데 ({cx:.0},{cy:.0}) 대신 {} ({:.0},{:.0}) · 스크롤 상자 ({:.0},{:.0} {:.0}x{:.0}) [{}] · {ms}ms",
+                         i + 1, area.rect.x, area.rect.y, area.rect.w, area.rect.h,
+                         if s.empty { "빈 띠" } else { "줄 끝" }, s.point.x, s.point.y, f.x, f.y, f.w, f.h,
+                         a.classes(&s.scroller.id).await);
+            }
+            None => println!("  {} ({:.0},{:.0} {:.0}x{:.0}): 가운데 ({cx:.0},{cy:.0}) 그대로 · {ms}ms", i + 1,
+                             area.rect.x, area.rect.y, area.rect.w, area.rect.h),
+        }
+    }
+    Ok(())
+}
+
+async fn hit(origin: Origin, args: &[String]) -> Res<()> {
+    let (_s, shell) = connect().await?;
+    let a = A11y::new().await?;
+    let window = front_window(&shell).await?;
+    let app = a.app_for_pid(window.pid).await.ok_or("앱을 접근성 버스에서 찾지 못함")?;
+    let top = a.window_for(&app, &window).await.ok_or("창을 접근성 트리에서 찾지 못함")?;
+    a.wake(&[&app, &top]).await;
+    let base = a.base(&top, &window, origin).await;
+    let nums: Vec<f64> = args.iter().filter_map(|s| s.parse().ok()).collect();
+    for p in nums.chunks(2).filter(|c| c.len() == 2) {
+        // 그냥은 한 번만 묻는다(Chromium 의 첫 답이 틀리는지 보려고). HANMIUM_HIT_TWICE=1 이면 스크롤 모드처럼 두 번.
+        let twice = std::env::var_os("HANMIUM_HIT_TWICE").is_some();
+        let nodes = a.ancestors_at(&top, (base.x, base.y), (p[0], p[1]), None, twice).await;
+        let line: Vec<String> = nodes
+            .iter()
+            .map(|n| format!("{}({:.0},{:.0} {:.0}x{:.0})", n.id.path_as_str().rsplit('/').next().unwrap_or(""), n.frame.x,
+                             n.frame.y, n.frame.w, n.frame.h))
+            .collect();
+        println!("({:.0},{:.0}) {}", p[0], p[1], line.join(" < "));
     }
     Ok(())
 }
@@ -310,7 +367,7 @@ async fn run(origin: Origin) -> Res<()> {
                             let mut s = open(Kind::Scroll, &shell, &a, origin, Instant::now()).await;
                             if let Some(Mode::Scroll(sm)) = s.as_mut() {
                                 let press = serde_json::json!({"pressed": true, "keycode": code + 8, "state": 0}).to_string();
-                                let _ = sm.key(&shell, &press).await;
+                                let _ = sm.key(&shell, &a, &press).await;
                             }
                             Ok(Some(s))
                         }
@@ -321,7 +378,7 @@ async fn run(origin: Origin) -> Res<()> {
                         Ok(SearchStep::Done) => Ok(Some(None)),
                         Err(e) => Err(e),
                     },
-                    Mode::Scroll(sm) => match sm.key(&shell, &json).await {
+                    Mode::Scroll(sm) => match sm.key(&shell, &a, &json).await {
                         Ok(ScrollStep::Continue) => Ok(None),
                         Ok(ScrollStep::Done) => Ok(Some(None)),
                         Ok(ScrollStep::Send(keys)) => {

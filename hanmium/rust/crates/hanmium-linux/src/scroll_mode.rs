@@ -7,9 +7,11 @@
 //! 움직임은 GNOME 확장(Scroller)이 화면 프레임마다 계산한다. 여기서는 누름·뗌만 알린다.
 
 use crate::a11y::{A11y, Area, Origin};
+use atspi::ObjectRefOwned;
+use std::collections::HashMap;
 use crate::evdev_keys;
 use crate::label_mode::{front_window, Res};
-use crate::shell::{Rect, ShellProxy};
+use crate::shell::ShellProxy;
 use serde_json::{json, Value};
 use std::time::Instant;
 
@@ -61,6 +63,12 @@ pub struct ScrollMode {
     index: usize,
     last_g: Option<Instant>,
     pointer_before: (f64, f64),
+    /// 휠 자리를 찾을 창(접근성 트리의 최상위 창)과 앱이 Chromium 인지(자리 찾기를 두 번 묻는다)
+    top: Option<ObjectRefOwned>,
+    chromium: bool,
+    title: String,
+    /// 영역마다 휠을 보낼 자리 (웹이면 빈 띠, 아니면 None = 가운데). 처음 그 영역을 고를 때 찾는다.
+    spots: HashMap<usize, Option<(f64, f64)>>,
 }
 
 impl ScrollMode {
@@ -68,9 +76,11 @@ impl ScrollMode {
         let window = front_window(shell).await?;
         let mut areas = vec![];
         let mut toolkit = String::new();
+        let mut top_window = None;
         if let Some(app) = a.app_for_pid(window.pid).await {
             toolkit = a.toolkit(&app).await;
             if let Some(top) = a.window_for(&app, &window).await {
+                top_window = Some(top.clone());
                 a.wake(&[&app, &top]).await;
                 let mut visited;
                 (areas, visited) = a.scroll_areas(&top, &window, origin).await;
@@ -101,28 +111,53 @@ impl ScrollMode {
             "glideMs": (250.0 * ANIMATION).max(120.0), "holdDelayMs": 120.0, "unitPx": unit_px(&toolkit),
         });
         shell.scroll_params(&params.to_string()).await?;
-        let mut mode = ScrollMode { areas, index, last_g: None, pointer_before };
-        mode.focus(shell, index).await?;
-        // 휠이 앱에 닿아야 하므로 키보드 포커스만 가져온다(Grab 은 휠까지 잡는다)
+        let chromium = toolkit.to_ascii_lowercase().contains("chrom");
+        let mut mode = ScrollMode { areas, index, last_g: None, pointer_before, top: top_window.filter(|_| !whole), chromium,
+                                    title: window.title.clone(), spots: HashMap::new() };
+        shell.show_overlay(&mode.overlay()).await?;
+        // 휠이 앱에 닿아야 하므로 키보드 포커스만 가져온다(Grab 은 휠까지 잡는다). 휠 자리를 찾기 전에 가져와야 그동안 누른
+        // 키가 앱으로 가지 않는다.
         if !shell.key_focus(true).await? {
             shell.hide_overlay().await?;
             return Err("키보드를 잡지 못했습니다".into());
         }
-        println!("스크롤 모드 [{}] ({toolkit}): 영역 {}개{} 찾기 {found}ms · 띄움 {}ms → 시작 {}", window.title,
-                 mode.areas.len(), if whole { "(창 전체)" } else { "" }, started.elapsed().as_millis(), mode.index);
+        let shown = started.elapsed().as_millis();
+        let (x, y) = mode.aim(a, index).await;
+        shell.scroll_aim(x, y).await?;
+        println!("스크롤 모드 [{}] ({toolkit}): 영역 {}개{} 찾기 {found}ms · 띄움 {shown}ms · 휠 겨눔 {}ms → 시작 {}",
+                 window.title, mode.areas.len(), if whole { "(창 전체)" } else { "" }, started.elapsed().as_millis(), mode.index);
         Ok(mode)
     }
 
-    fn aim(r: &Rect) -> (f64, f64) {
-        r.center()
+    /// 영역 i 를 고른다: 테두리를 먼저 그리고, 휠 자리를 찾아(처음 고를 때만) 겨눈다. 자리를 찾는 동안 온 키는 데몬이 차례로
+    /// 기다려 두었다가 겨눈 뒤에 넘긴다 — 가운데로 먼저 보낸 휠이 안쪽 상자에 붙지 않게(Chromium 은 누르는 동안 처음 맞은
+    /// 상자로만 휠을 보낸다. 맥판 waitForAim 과 같은 뜻).
+    async fn focus(&mut self, shell: &ShellProxy<'_>, a: &A11y, i: usize) -> Res<()> {
+        self.index = i;
+        shell.show_overlay(&self.overlay()).await?;
+        let (x, y) = self.aim(a, i).await;
+        shell.scroll_aim(x, y).await?;
+        Ok(())
     }
 
-    async fn focus(&mut self, shell: &ShellProxy<'_>, i: usize) -> Res<()> {
-        self.index = i;
-        let (x, y) = Self::aim(&self.areas[i].rect);
-        shell.scroll_aim(x, y).await?;
-        shell.show_overlay(&self.overlay()).await?;
-        Ok(())
+    /// 휠을 보낼 자리: 웹 영역이면 스크롤 상자 가장자리의 빈 띠(맥판 WheelSpot), 아니면 가운데
+    async fn aim(&mut self, a: &A11y, i: usize) -> (f64, f64) {
+        let center = self.areas[i].rect.center();
+        if let Some(found) = self.spots.get(&i) {
+            return found.unwrap_or(center);
+        }
+        let Some(top) = self.top.clone() else { return center };
+        let started = Instant::now();
+        let spot = a.wheel_spot(&top, &self.areas[i], self.chromium).await;
+        if let Some(s) = &spot {
+            let f = s.scroller.frame;
+            println!("휠 자리 [{}] 영역 {}: 가운데 대신 {} ({:.0},{:.0}) · 스크롤 상자 ({:.0},{:.0} {:.0}x{:.0}) · {}ms", self.title,
+                     i + 1, if s.empty { "빈 띠" } else { "줄 끝" }, s.point.x, s.point.y, f.x, f.y, f.w, f.h,
+                     started.elapsed().as_millis());
+        }
+        let point = spot.map(|s| (s.point.x, s.point.y));
+        self.spots.insert(i, point);
+        point.unwrap_or(center)
     }
 
     fn overlay(&self) -> String {
@@ -136,7 +171,7 @@ impl ScrollMode {
         json!({"rects": [{"x": r.x, "y": r.y, "w": r.w, "h": r.h, "kind": "border"}], "badges": badges}).to_string()
     }
 
-    pub async fn key(&mut self, shell: &ShellProxy<'_>, json: &str) -> Res<ScrollStep> {
+    pub async fn key(&mut self, shell: &ShellProxy<'_>, a: &A11y, json: &str) -> Res<ScrollStep> {
         let info: Value = serde_json::from_str(json).unwrap_or(Value::Null);
         let code = info["keycode"].as_u64().unwrap_or(0).saturating_sub(8) as u16;
         let pressed = info["pressed"] == Value::Bool(true);
@@ -180,7 +215,7 @@ impl ScrollMode {
                 let n = self.areas.len();
                 let back = if name == "tab" { shift } else { name == "p" };
                 let i = if back { (self.index + n - 1) % n } else { (self.index + 1) % n };
-                self.focus(shell, i).await?;
+                self.focus(shell, a, i).await?;
             }
             "return_or_enter" | "keypad_enter" if plain => {
                 self.close(shell).await?;
@@ -208,7 +243,7 @@ impl ScrollMode {
             n if plain && n.len() == 1 && n.chars().next().is_some_and(|c| c.is_ascii_digit() && c != '0') => {
                 let i = n.parse::<usize>().unwrap() - 1;
                 if i < self.areas.len() {
-                    self.focus(shell, i).await?;
+                    self.focus(shell, a, i).await?;
                 }
             }
             _ => {

@@ -1,0 +1,44 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>m0 s0 i0</title>
+<!-- 리눅스 스크롤 모드 휠 자리 시험(linux/live-test.sh). 맥판 Tools/NestedWheel/conversation.html 과 같은 페이지에, 스크롤 위치를
+     제목에 적는 것만 더했다(리눅스 시험은 JavaScript 를 돌릴 수 없어 창 제목으로 읽는다): m 대화 #main, s 옆 창 #side, i 안쪽
+     작은 상자들(.out·.code)의 scrollTop 합. 영역은 페이지 전체(두 창). -->
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #1f2329; color: #d6d9de;
+               font: 14px -apple-system, system-ui, sans-serif; }
+  #main { position: absolute; left: 0; top: 0; bottom: 0; width: 70%; overflow-y: auto; padding: 12px 30px;
+          box-sizing: border-box; }
+  #side { position: absolute; right: 0; top: 0; bottom: 0; width: 30%; overflow-y: auto; box-sizing: border-box;
+          border-left: 1px solid #333; }
+  .msg { margin: 0 0 14px 16px; }
+  .msg p { margin: 4px 0; }
+  .in { white-space: pre; overflow-x: auto; background: #15181c; padding: 4px 8px; font: 12px Menlo, monospace; }
+  .out { white-space: pre; overflow-y: auto; max-height: 58px; background: #111316; padding: 2px 8px;
+         font: 12px/18px Menlo, monospace; }
+  .row { padding: 6px 10px; border-bottom: 1px solid #2a2f36; }
+  .code { margin: 4px 12px 0 40px; white-space: pre; overflow-y: auto; max-height: 54px; background: #111316;
+          font: 12px/18px Menlo, monospace; }
+</style>
+<div id="main"></div>
+<div id="side"></div>
+<script>
+  const main = document.getElementById('main'), side = document.getElementById('side');
+  const lines = n => Array.from({ length: n }, (_, k) => `${k}  build/out/part${k}.bin  ${(k * 7919) % 10007}`).join('\n');
+  for (let i = 0; i < 60; i++) {
+    const m = document.createElement('div');
+    m.className = 'msg';
+    m.innerHTML = `<p>Bash 단계 ${i}</p><div class="in">cd build/${i} && make -j8 all && ./run-tests --filter step${i} --verbose --repeat 3 --output results/${i}.txt</div>`
+      + `<div class="out" id="o${i}">${lines(8)}</div>`;
+    main.appendChild(m);
+  }
+  for (let i = 0; i < 40; i++) {
+    const r = document.createElement('div');
+    r.className = 'row';
+    r.innerHTML = `질문 ${i}: 이 결과를 다시 확인해 줘<div class="code" id="c${i}">${lines(6)}</div>`;
+    side.appendChild(r);
+  }
+  const inner = () => [...document.querySelectorAll('.out, .code')].reduce((n, e) => n + e.scrollTop, 0);
+  const show = () => { document.title = `m${Math.round(main.scrollTop)} s${Math.round(side.scrollTop)} i${Math.round(inner())}`; };
+  document.addEventListener('scroll', show, true);
+</script>
