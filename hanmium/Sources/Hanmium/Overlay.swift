@@ -17,10 +17,17 @@ final class Overlay {
     /// nil 이면 모든 창 위에 띄운다(라벨 클릭: 메뉴 막대·Dock 위에도 라벨이 필요하다).
     /// 창 번호가 있으면 그 창 바로 위에 끼워 넣어서, 다른 앱 창이 덮으면 같이 가려진다(스크롤 테두리).
     private var stackedAbove: CGWindowID?
+    /// 화면 사진으로 굴절시켜 그릴지. 유리가 아닌 라벨 테마면 사진을 기다리거나 다시 그리지 않는다.
+    let needsGlass: Bool
+    /// show() 를 마쳤는지. 그 전에 그린 것(미리 그리기)의 시간 표시는 창을 올린 뒤로 미룬다.
+    fileprivate(set) var isShown = false
+    fileprivate var deferredTiming: (name: String, finish: Bool)?
 
     /// fades: 닫을 때 macOS 기본 효과로 서서히 사라진다(약 0.2초). false 면 바로 사라진다.
-    init(keyScreen: NSScreen, stackedAbove: CGWindowID? = nil, fades: Bool = true) {
+    /// glass: 화면 사진으로 굴절시켜 그리는지(유리 라벨·유리 테두리).
+    init(keyScreen: NSScreen, stackedAbove: CGWindowID? = nil, fades: Bool = true, glass wantsGlass: Bool = true) {
         self.stackedAbove = stackedAbove
+        needsGlass = wantsGlass
         let glass = Config.labelTheme.glass
         for screen in NSScreen.screens {
             let panel = OverlayPanel(screen: screen)
@@ -51,7 +58,7 @@ final class Overlay {
             keyPanel = first
             keyCanvas = canvases.first
         }
-        if GlassSnapshots.usesGlass {
+        if wantsGlass, GlassSnapshots.usesGlass {
             applySnapshots()
             snapshotObserver = NotificationCenter.default.addObserver(
                 forName: GlassSnapshots.didChange, object: nil, queue: .main
@@ -70,13 +77,35 @@ final class Overlay {
     /// 다시 찍을 때 빼야 하는 오버레이 창들
     var windowIDs: [CGWindowID] { panels.map { CGWindowID($0.windowNumber) } }
 
-    func show() {
+    /// drawFirst: 창을 올리기 전에 내용을 먼저 그린다. 빈 창을 올리고 다음 화면 주기(75Hz 면 13ms)에 그리지 않고
+    /// 올리는 첫 장면에 라벨이 실린다. 스크롤 모드는 focus() 가 상태를 채운 뒤에 그려야 해서 쓰지 않는다.
+    func show(drawFirst: Bool = false) {
+        if drawFirst, stackedAbove == nil {
+            canvases.forEach {
+                $0.needsDisplay = true
+                $0.displayIfNeeded()
+            }
+        }
+        let start = CACurrentMediaTime()
         if let window = stackedAbove {
             stack(above: window)
         } else {
             panels.forEach { $0.orderFrontRegardless() }
         }
         reclaimKey()
+        // 보통 10~15ms. 2026-12-04 전체 화면 공간에서 창 서버가 답하지 않아 500ms 를 기다린 적이 있다(TESTING 28).
+        let ms = Int((CACurrentMediaTime() - start) * 1000)
+        if ms > 100 { Log.write("오버레이 창 올리기 \(ms)ms (창 서버 응답 늦음)") }
+        isShown = true
+        if let timing = deferredTiming {
+            deferredTiming = nil
+            timing.finish ? Timing.finish(timing.name) : Timing.mark(timing.name)
+        }
+    }
+
+    /// 다음 화면 주기를 기다리지 않고 지금 그린다
+    func displayNow() {
+        canvases.forEach { $0.displayIfNeeded() }
     }
 
     var isStacked: Bool { stackedAbove != nil }
@@ -101,6 +130,36 @@ final class Overlay {
 
     func redraw() {
         canvases.forEach { $0.needsDisplay = true }
+    }
+
+    /// 확인용(--dump 의 HANMIUM_SCROLL_PNG·HANMIUM_LABEL_PNG): 창을 띄우지 않고 화면마다 그린 것을 그대로(CanvasView.draw,
+    /// GPU 유리 포함) PNG 로 남긴다. 유리는 찍은 화면 대신 회색 바둑판을 굴절시켜서 쓰는 화면의 내용이 그림에 들어가지 않는다.
+    func saveOffscreen(to path: String) {
+        for (n, canvas) in canvases.enumerated() {
+            canvas.glassSource = Self.checkerboard(canvas.axFrame.size)
+                .flatMap { ScreenSnapshot(image: $0, axFrame: canvas.axFrame) }.map(GlassSource.init)
+            guard let rep = canvas.bitmapImageRepForCachingDisplay(in: canvas.bounds) else { continue }
+            canvas.cacheDisplay(in: canvas.bounds, to: rep)
+            let url = URL(fileURLWithPath: n == 0 ? path : path.replacingOccurrences(of: ".png", with: "-\(n + 1).png"))
+            try? rep.representation(using: .png, properties: [:])?.write(to: url)
+            let f = canvas.axFrame
+            print("그림: \(url.path) 화면 (\(Int(f.minX)),\(Int(f.minY)) \(Int(f.width))x\(Int(f.height)))")
+        }
+    }
+
+    private static func checkerboard(_ size: CGSize) -> CGImage? {
+        let w = Int(size.width), h = Int(size.height)
+        guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        for y in stride(from: 0, to: h, by: 40) {
+            for x in stride(from: 0, to: w, by: 40) {
+                let v: CGFloat = (x / 40 + y / 40) % 2 == 0 ? 0.22 : 0.3
+                ctx.setFillColor(CGColor(srgbRed: v, green: v, blue: v + 0.04, alpha: 1))
+                ctx.fill(CGRect(x: x, y: y, width: 40, height: 40))
+            }
+        }
+        return ctx.makeImage()
     }
 
     /// 보이지 않게만 한다. 키 포커스는 그대로(다음 오버레이가 받아 갈 때까지).
@@ -183,11 +242,16 @@ final class CanvasView: NSView {
         Draw.glassSource = nil
         if Timing.running {
             let ms = Int((CACurrentMediaTime() - paintStart) * 1000)
-            // 유리 라벨이면 화면 사진으로 굴절까지 그린 때가 끝, 아니면 처음 그린 때가 끝
-            if glassSource != nil || !GlassSnapshots.wanted {
-                Timing.finish("그리기 끝(그리기 \(ms)ms)")
+            // 유리로 그리면 화면 사진으로 굴절까지 그린 때가 끝, 아니면 처음 그린 때가 끝
+            let done = glassSource != nil || !GlassSnapshots.wanted || overlay?.needsGlass == false
+            let name = done ? "그리기 끝(그리기 \(ms)ms)" : "굴절 없이 먼저 그림(\(ms)ms)"
+            // 창을 올리기 전에 미리 그렸으면 올린 뒤에 적는다(창 올리는 시간이 빠지지 않게)
+            if let overlay, !overlay.isShown {
+                overlay.deferredTiming = (name, done)
+            } else if done {
+                Timing.finish(name)
             } else {
-                Timing.mark("굴절 없이 먼저 그림(\(ms)ms)")
+                Timing.mark(name)
             }
         }
         ctx.restoreGState()
@@ -423,19 +487,23 @@ enum Draw {
         return r
     }
 
-    /// 스크롤 영역(창) 번호. 라벨(유리·테마 색)과 헷갈리지 않게 진한 주황 바탕에 흰 굵은 숫자로 칠한다.
-    /// dim: 스크롤 모드에서 지금 창이 아닌 번호(옅게).
+    /// 스크롤 영역(창) 고르기 코드(QE·WE·QQE …). 라벨(유리·테마 색)과 헷갈리지 않게 진한 주황 바탕에 흰 굵은 글자로 칠한다.
+    /// dim: 지금 창이 아니거나 치는 코드와 맞지 않는 것(옅게). typedCount: 이미 친 앞 글자 수(옅게).
     static let numberColor = NSColor(srgbRed: 1.0, green: 0.42, blue: 0.0, alpha: 1)
     static let numberFont = NSFont.monospacedDigitSystemFont(ofSize: 14, weight: .heavy)
 
-    static func numberBadge(_ text: String, dim: Bool = false, center: CGPoint, within bounds: CGRect) {
-        numberBadge(text, dim: dim, frame: numberBadgeFrame(text, center: center, within: bounds))
+    static func numberBadge(_ text: String, dim: Bool = false, typedCount: Int = 0, center: CGPoint, within bounds: CGRect) {
+        numberBadge(text, dim: dim, typedCount: typedCount, frame: numberBadgeFrame(text, center: center, within: bounds))
     }
 
     /// 번호를 이 자리(numberBadgeFrame, 또는 라벨을 피해 옮긴 자리)에 그린다
-    static func numberBadge(_ text: String, dim: Bool = false, frame r: CGRect) {
+    static func numberBadge(_ text: String, dim: Bool = false, typedCount: Int = 0, frame r: CGRect) {
         guard collecting == nil else { return }
-        let s = NSAttributedString(string: text, attributes: [.font: numberFont, .foregroundColor: NSColor.white])
+        let s = NSMutableAttributedString(string: text, attributes: [.font: numberFont, .foregroundColor: NSColor.white])
+        let typed = min(typedCount, text.count)
+        if typed > 0 {
+            s.addAttribute(.foregroundColor, value: NSColor(white: 1, alpha: 0.4), range: NSRange(location: 0, length: typed))
+        }
         let size = s.size()
         let h = r.height
         let path = NSBezierPath(roundedRect: r, xRadius: h / 2, yRadius: h / 2)

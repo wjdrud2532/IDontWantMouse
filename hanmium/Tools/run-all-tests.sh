@@ -14,6 +14,7 @@ run() {
     if "$@"; then results="$results\n✅ $name"; else results="$results\n❌ $name"; failed=1; fi
 }
 run "키보드 규칙 엔진 (keyboard-fixtures)" Tools/keyboard-fixtures.sh
+run "메뉴 막대 이퀄라이저 분석 (spectrum-fixtures)" Tools/spectrum-fixtures.sh
 run "WezTerm 패널 배치 (wezterm-fixtures)" Tools/wezterm-fixtures.sh
 run "웹 스크롤 영역 (scroll-fixtures, 시험 창이 다른 창 뒤에 뜸)" Tools/scroll-fixtures.sh
 run "Chrome 페이지 대상 (web-hints, 시험용 Chrome 이 뒤에 뜸)" Tools/web-hints.sh

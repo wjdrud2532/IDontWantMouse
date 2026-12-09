@@ -20,6 +20,9 @@ struct ScrollSnapshot {
     var focusedArea: Int?
     /// 앱이 알려준 키 창 그대로 (없으면 nil). 스크롤 모드가 키 창이 바뀌었는지 볼 때 기준으로 쓴다.
     var keyWindow: AXUIElement?
+    /// 찾을 때 창 서버가 알려 준 이 앱의 창들(앞에서부터). 나중에 창 배치가 그대로인지 이것과 비교한다.
+    /// 전체 화면 Chrome 은 탭 막대·툴바가 본 창 앞의 따로 된 창이라, "맨 앞 창이 초점 창" 으로는 늘 어긋난다.
+    var stack: [WindowStack.Entry] = []
 }
 
 /// 앞 앱의 AX 트리를 훑어 클릭 대상이나 스크롤 영역을 모은다. AX 호출이 느릴 수 있어 백그라운드에서 돈다.
@@ -87,10 +90,15 @@ final class TreeBuilder {
 
     // MARK: - 클릭 대상
 
+    /// WezTerm 패널(wezterm cli). 라벨을 찾을 때 시작한 것을 바로 이어서 찾는 스크롤 영역에도 쓴다(cli 를 두 번 띄우지 않게,
+    /// 약 17ms). 비어 있으면 찾을 때 새로 시작한다.
+    var wezPrefetch: WezTerm.Prefetch?
+
     func clickSnapshot() -> Snapshot {
         let profile = Profile()
         defer { profile.report("클릭 대상") }
-        let wez = bundleID == WezTerm.bundleID ? WezTerm.Prefetch() : nil
+        let wez = bundleID == WezTerm.bundleID ? wezPrefetch ?? WezTerm.Prefetch() : nil
+        wezPrefetch = wez
         AXEnabler.enable(app: app, pid: pid, bundleID: bundleID)
         profile.mark("AX 켜기")
 
@@ -100,12 +108,6 @@ final class TreeBuilder {
         let group = DispatchGroup()
         let lane = DispatchQueue.global(qos: .userInteractive)
         lane.async(group: group) { side.menus = Self.openMenus(of: self.app) }
-        lane.async(group: group) {
-            if let bar = AX.element(AX.copy(self.app, kAXMenuBarAttribute)) {
-                side.menuBar = Self.fetchAll(AX.elements(AX.copy(bar, kAXChildrenAttribute)), clip: self.screenBounds)
-            }
-        }
-        lane.async(group: group) { side.extras = Self.fetchAll(self.menubarExtras(), clip: self.screenBounds) }
         if let dockPid {
             lane.async(group: group) {
                 let dock = AXUIElementCreateApplication(dockPid)
@@ -113,9 +115,25 @@ final class TreeBuilder {
                 side.dock = Self.fetchAll(items, clip: self.screenBounds)
             }
         }
+        let focused = focusedWindow()
+        // 전체 화면 창이고 "전체 화면에서 메뉴 막대 보기"가 꺼져 있으면 메뉴 막대·상태 아이콘은 숨어 있어 어차피 버린다(아래).
+        // 그때는 묻지 않는다(앱 메뉴 막대와 다른 프로세스의 상태 아이콘을 훑는 일).
+        let menuBarHidden = focused.map { AX.bool(AX.copy($0, "AXFullScreen")) == true } == true
+            && !UserDefaults.standard.bool(forKey: "AppleMenuBarVisibleInFullscreen")
+        if !menuBarHidden {
+            lane.async(group: group) {
+                if let bar = AX.element(AX.copy(self.app, kAXMenuBarAttribute)) {
+                    side.menuBar = Self.fetchAll(AX.elements(AX.copy(bar, kAXChildrenAttribute)), clip: self.screenBounds)
+                }
+            }
+            lane.async(group: group) { side.extras = Self.fetchAll(self.menubarExtras(), clip: self.screenBounds) }
+        }
+        profile.mark(menuBarHidden ? "전체 화면: 메뉴 막대·상태 아이콘 묻지 않음" : "초점 창")
 
         var snap = Snapshot()
-        if let window = focusedWindow() {
+        if let window = focused {
+            AXEnabler.waitForPage(in: window, app: app, pid: pid)
+            profile.mark("Electron 웹 내용 확인")
             let place = AXEnabler.webPlace(in: window, app: app, bundleID: bundleID)
             profile.mark("웹 영역 찾기")
             // 접근성 위치가 깨진 사이트이거나(ChromeJS) 웹 영역이 아직 없으면 페이지를 훑지 않고 페이지에 묻기를 처음부터 함께 돌린다
@@ -147,7 +165,14 @@ final class TreeBuilder {
                 // 본 창 위에 뜨고, 단추는 본 창의 자식이다. 그 자리의 대상을 다 지워서 탭·툴바·북마크 줄에 라벨이 없었다).
                 // 그런 창 밑에서는 페이지 대상만 뺀다.
                 let shell = AX.elements(AX.copy(front.ref, kAXChildrenAttribute)).isEmpty
-                targets.removeAll { (!shell || $0.fromWeb) && front.frame.contains(CGPoint(x: $0.frame.midX, y: $0.frame.midY)) }
+                // 뺀 대상의 자리는 "이미 본 자리"에서도 지운다(2026-12-09: Chrome 이 저절로 띄운 번역 말풍선은 그 단추들이 본 창의
+                // 트리에도 있다. 본 창을 훑을 때 자리를 받아 두고 여기서 대상만 지우니, 말풍선 창을 훑을 때 같은 자리라 모두 버려져
+                // 말풍선에 라벨이 하나도 없었다. 말풍선을 눌러 키 창이 되면 그 창부터 훑어서 떴다).
+                targets.removeAll { t in
+                    guard (!shell || t.fromWeb) && front.frame.contains(CGPoint(x: t.frame.midX, y: t.frame.midY)) else { return false }
+                    seenFrames.remove(FrameKey(t.visibleFrame))
+                    return true
+                }
                 above.append(front.frame)
                 if !shell { walk(front.ref, clip: screenBounds, depth: 0, owner: nil) }
             }
@@ -197,7 +222,7 @@ final class TreeBuilder {
                 profile.mark("WezTerm 패널")
             }
         }
-group.wait()
+        group.wait()
         if let bundleID, AXEnabler.chromiumBrowsers.contains(bundleID),
            !targets.contains(where: { $0.role == "AXLink" }), let window = focusedWindow() {
             Log.write("Chrome: 페이지 링크를 하나도 찾지 못함 (대상 \(targets.count)개) " + AXEnabler.describeWeb(window))
@@ -468,25 +493,38 @@ group.wait()
     func scrollSnapshot() -> ScrollSnapshot {
         let profile = Profile()
         defer { profile.report("스크롤 영역") }
-        let wez = bundleID == WezTerm.bundleID ? WezTerm.Prefetch() : nil
+        let wez = bundleID == WezTerm.bundleID ? wezPrefetch ?? WezTerm.Prefetch() : nil
         let justEnabled = AXEnabler.enable(app: app, pid: pid, bundleID: bundleID)
         profile.mark("AX 켜기")
         var snap = ScrollSnapshot(pid: pid, bundleID: bundleID)
         snap.keyWindow = AX.element(AX.copy(app, kAXFocusedWindowAttribute))
         let focused = snap.keyWindow ?? focusedWindow()
-        if let focused { _ = AXEnabler.webPlace(in: focused, app: app, bundleID: bundleID) }
+        if let focused {
+            AXEnabler.waitForPage(in: focused, app: app, pid: pid)
+            _ = AXEnabler.webPlace(in: focused, app: app, bundleID: bundleID)
+        }
         var refs = AX.elements(AX.copy(app, kAXWindowsAttribute))
         if refs.isEmpty, let focused { refs = [focused] }
 
         // 전체 화면 Chrome 을 앞에 두면 툴바(북마크 줄)·번역 말풍선이 따로 창이 된다. 스크롤할 것이 없는 이런 딸린 창은 창
         // 번호를 붙이지 않는다(2026-12-03: 툴바에 1번, 말풍선에 3번이 붙어 말풍선 라벨을 덮었다).
         let focusedFull = focused.map { AX.bool(AX.copy($0, "AXFullScreen")) == true } ?? false
+        var found: [(ref: AXUIElement, window: Element, empty: Bool)] = []
         for ref in refs where AX.bool(AX.copy(ref, kAXMinimizedAttribute)) != true {
             // Finder 바탕화면은 창 목록에 AXScrollArea 로 끼어 있다
             guard let w = Element.fetch(ref, clip: screenBounds), w.role == kAXWindowRole,
                   w.visibleFrame.width >= 100, w.visibleFrame.height >= 80 else { continue }
-            // 자식이 없는 창(전체 화면 Chrome 의 탭 막대·툴바 층)은 내용이 다른 창에 있다
-            if AX.elements(AX.copy(ref, kAXChildrenAttribute)).isEmpty { continue }
+            found.append((ref, w, AX.elements(AX.copy(ref, kAXChildrenAttribute)).isEmpty))
+        }
+        for (ref, w, empty) in found {
+            // 자식이 없는 창이 같은 앱의 내용 있는 창에 덮여 있으면(전체 화면 Chrome 의 탭 막대·툴바 층) 내용은 그 창에 있다.
+            // 자식이 없는 창이라고 다 빼면 안 된다: WezTerm 창은 원래 AX 자식이 없고 패널은 wezterm cli 로 찾는다
+            // (2026-12-08: 다 뺐더니 WezTerm 스크롤 모드가 열리지 않았다).
+            if empty, found.contains(where: { other in
+                guard !other.empty else { return false }
+                let o = other.window.visibleFrame.intersection(w.visibleFrame)
+                return !o.isNull && o.width * o.height >= 0.5 * w.visibleFrame.width * w.visibleFrame.height
+            }) { continue }
             if focusedFull, let focused, !CFEqual(ref, focused), scrollAreas(in: ref).isEmpty { continue }
             snap.windows.append(w)
         }
@@ -501,19 +539,22 @@ group.wait()
                                           scales: screenScales)
         for (i, w) in snap.windows.enumerated() {
             var areas = WezTerm.paneElements(for: w, tab: wezTabs[i], scales: screenScales)
-            if areas.isEmpty { areas = scrollAreas(in: w.ref) }
+            var side: [Element] = []
+            if areas.isEmpty { (areas, side) = scrollAreaParts(in: w.ref) }
             // Electron 앱은 AX 를 처음 켠 직후엔 웹 내용 트리가 비어 있다 (Claude 앱을 띄우고 처음 열면 창 전체 하나만 잡혔다).
             // 이 앱에서 처음 열 때만 잠깐씩 기다리며 다시 찾는다.
             var waited = 0
             while justEnabled, areas.isEmpty, waited < 5 {
                 usleep(100_000)
                 waited += 1
-                areas = scrollAreas(in: w.ref)
+                (areas, side) = scrollAreaParts(in: w.ref)
             }
             // 스크롤 영역을 못 찾는 앱도 창 가운데에 휠 이벤트를 보내면 대개 스크롤된다
             if areas.isEmpty { areas = [w] }
-            // 창 안의 영역 번호도 왼쪽→오른쪽, 위→아래
-            areas.sort { ($0.visibleFrame.minX, $0.visibleFrame.minY) < ($1.visibleFrame.minX, $1.visibleFrame.minY) }
+            // 창 안의 영역 번호도 왼쪽→오른쪽, 위→아래. VS Code 웹뷰 옆 칸(Side question)은 그 뒤에 붙인다.
+            let order = { (a: Element, b: Element) in (a.visibleFrame.minX, a.visibleFrame.minY) < (b.visibleFrame.minX, b.visibleFrame.minY) }
+            areas.sort(by: order)
+            areas += side.sorted(by: order)
             snap.areas += areas.map { (area: $0, window: i) }
             profile.mark("창\(i + 1) 영역 \(areas.count)개")
         }
@@ -522,6 +563,7 @@ group.wait()
         }
         findFocus(in: &snap, wezPanes: wezPanes)
         profile.mark("포커스")
+        snap.stack = WindowStack.current().entries.filter { $0.pid == pid }
         return snap
     }
 
@@ -554,7 +596,15 @@ group.wait()
     }
 
     private func scrollAreas(in window: AXUIElement) -> [Element] {
+        let parts = scrollAreaParts(in: window)
+        return parts.main + parts.side
+    }
+
+    /// main: 창의 스크롤 영역. side: VS Code 웹뷰 옆 칸 본문(webviewSidePanels). side 는 번호를 창 안 다른 영역 뒤에 붙인다:
+    /// 옆 칸을 열고 닫아도 다른 영역 번호가 바뀌지 않게.
+    private func scrollAreaParts(in window: AXUIElement) -> (main: [Element], side: [Element]) {
         var areas: [Element] = []
+        var side: [Element] = []
         var webFrames: [CGRect] = []
         // AXBrowser(Finder 컬럼 보기)는 열마다 스크롤 영역이 있어서 내려가 본다
         let stopRoles: Set<String> = ["AXWebArea", "AXTable", "AXOutline", "AXList", "AXTextArea"]
@@ -584,6 +634,8 @@ group.wait()
                 let scrollers = webScrollers(in: ref, clip: clip)
                 group.wait()
                 areas += panes + scrollers
+                // 분할 패널이 있는 앱(VS Code 계열)만: 웹뷰 안 옆 칸
+                if !panes.isEmpty { side += webviewSidePanels(in: ref, clip: clip) }
                 return
             }
             if stopRoles.contains(role) { return }
@@ -608,17 +660,23 @@ group.wait()
                     && !outer.visibleFrame.isClose(to: inner.visibleFrame, tolerance: 8)
             }
         }
+        // 옆 칸 본문은 이미 잡힌 영역과 거의 같은 자리가 아닐 때만
+        var sideUnique: [Element] = []
+        for a in side where !(unique + sideUnique).contains(where: { $0.visibleFrame.isClose(to: a.visibleFrame, tolerance: 8) }) {
+            sideUnique.append(a)
+        }
         // 브라우저는 페이지 전체가 가장 중요한 스크롤 영역이라 늘 남긴다
-        if let bundleID, Self.browsers.contains(bundleID) { return unique }
+        if let bundleID, Self.browsers.contains(bundleID) { return (unique, sideUnique) }
         // 웹 앱 바깥 틀(Slack 의 창 전체처럼 스크롤 막대가 없는 AXScrollArea)은 안쪽 후보들이 대부분 덮으면 뺀다.
         // 안 그러면 스크롤되지 않는 틀이 가장 큰 영역이라 먼저 골라진다.
-        return unique.filter { outer in
+        let main = unique.filter { outer in
             guard outer.role == "AXScrollArea", AX.copy(outer.ref, kAXVerticalScrollBarAttribute) == nil,
                   webFrames.contains(where: { outer.visibleFrame.insetBy(dx: -4, dy: -4).contains($0) })
             else { return true }
             let inner = unique.filter { $0 !== outer && outer.visibleFrame.insetBy(dx: -4, dy: -4).contains($0.visibleFrame) }
             return Self.coverage(of: outer.visibleFrame, by: inner.map(\.visibleFrame)) < 0.6
         }
+        return (main, sideUnique)
     }
 
     /// 웹 브라우저 (페이지 전체 스크롤을 늘 남긴다)
@@ -773,7 +831,31 @@ group.wait()
 
     /// VS Code 같은 Electron 앱은 스크롤 영역이 AX 에 드러나지 않는다. 대신 화면 분할 단위인
     /// DOM 클래스 split-view-view 중 다른 분할을 품지 않은 가장 안쪽 것들을 패널로 쓴다.
+    /// 분할 뷰가 없다고 본 웹 영역(페이지)과 언제까지 믿을지. 같은 페이지를 다시 훑을 때 또 보지 않는다. 스크롤 영역 찾기에서
+    /// 함께 도는 webScrollers 와 같은 앱에 묻느라 서로 늦춘다(Slack 은 이 훑기 21ms, 빼면 스크롤 영역 40 → 24ms, 2026-12-08).
+    /// 페이지를 옮기면 웹 영역 요소가 새로 생겨 다시 본다.
+    /// - 앞쪽 노드 300개에 분할 뷰가 없으면(그만두는 경우) 1분.
+    /// - 300개가 안 되는 페이지를 끝까지 봤으면 10초: 그리는 중인 VS Code 일 수 있다(Slack 은 141개). 20개 미만은 기억하지 않는다.
+    private static let noPanesLock = NSLock()
+    private static var noPanes: [(web: AXUIElement, until: CFTimeInterval)] = []
+
+    private static func knownNoPanes(_ web: AXUIElement) -> Bool {
+        noPanesLock.lock()
+        defer { noPanesLock.unlock() }
+        let now = CACurrentMediaTime()
+        noPanes.removeAll { now > $0.until }
+        return noPanes.contains { CFEqual($0.web, web) }
+    }
+
+    private static func rememberNoPanes(_ web: AXUIElement, for seconds: CFTimeInterval) {
+        noPanesLock.lock()
+        defer { noPanesLock.unlock() }
+        noPanes.append((web, CACurrentMediaTime() + seconds))
+        if noPanes.count > 16 { noPanes.removeFirst(noPanes.count - 16) }
+    }
+
     private func splitPanes(in web: AXUIElement, clip: CGRect) -> [Element] {
+        if Self.knownNoPanes(web) { return [] }
         let pruneClasses: Set<String> = [
             "monaco-editor", "monaco-list", "monaco-tree", "monaco-scrollable-element", "xterm",
         ]
@@ -804,6 +886,13 @@ group.wait()
             for child in AX.elements(v[2]) { visit(child, depth: depth + 1) }
         }
         visit(web, depth: 0)
+        if views.isEmpty {
+            if seen > 300 {
+                Self.rememberNoPanes(web, for: 60)
+            } else if budget > 0, seen >= 20 {
+                Self.rememberNoPanes(web, for: 10)
+            }
+        }
 
         var panes: [Element] = []
         for outer in views {
@@ -816,6 +905,77 @@ group.wait()
             }
         }
         return panes
+    }
+
+    /// VS Code 웹뷰(확장 화면) 안의 옆 칸 본문: 크기 조절 손잡이(AXSplitter)를 자식으로 둔 칸(Claude Code 의 Side question·
+    /// Bookmarks 칸) 안에서 가장 큰 내용 상자. 분할 패널(splitPanes)을 영역으로 쓰면 휠이 패널의 가로·세로 반을 넘게 덮는
+    /// 상자(대화)로 가서(WheelSpot) 그 옆에 붙은 칸은 스크롤할 수 없었다(2026-12-08: "Side question 은 스크롤 창이 동작하지 않아").
+    /// 웹뷰는 분할 패널 밖에 덮개(webview-overlay-content)로 떠 있어서 워크벤치 위쪽 몇 단계에서 덮개를 찾고 그 안을 본다.
+    /// 칸 본문은 내용이 있을 때만 잡는다(빈 칸은 안내 글 하나뿐이라 스크롤할 것이 없다).
+    private func webviewSidePanels(in workbench: AXUIElement, clip: CGRect) -> [Element] {
+        var budget = 200
+        // 1) 웹뷰 덮개. 긴 목록(자식 40개 넘게) 안으로는 내려가지 않는다.
+        var overlays: [AXUIElement] = []
+        var level = [workbench]
+        for _ in 0..<6 {
+            var next: [AXUIElement] = []
+            for ref in level where budget > 0 {
+                budget -= 1
+                let v = AX.multi(ref, ["AXDOMClassList", kAXChildrenAttribute])
+                if ((v[0] as? [String]) ?? []).contains("webview-overlay-content") {
+                    overlays.append(ref)
+                    continue
+                }
+                let kids = AX.elements(v[1])
+                if kids.count <= 40 { next += kids }
+            }
+            level = next
+            // 덮개는 모두 같은 단계에 있다(워크벤치 아래 네 단계): 찾았으면 더 내려가지 않는다
+            if level.isEmpty || !overlays.isEmpty { break }
+        }
+        // 2) 보이는 덮개 안에서 손잡이(AXSplitter)를 자식으로 둔 칸. 웹뷰마다 얕은 것부터 150개까지만 본다
+        //    (Claude Code 칸은 웹뷰 아래 아홉 단계, 세션 목록 같은 다른 웹뷰의 깊은 줄까지 볼 필요는 없다).
+        budget = 600
+        var panels: [AXUIElement] = []
+        for overlay in overlays {
+            guard let f = AX.frame(overlay), f.intersection(clip).width >= 140, f.intersection(clip).height >= 100 else { continue }
+            var level: [(ref: AXUIElement, parent: AXUIElement?)] = [(overlay, nil)]
+            var mine = 150
+            for _ in 0..<12 {
+                var next: [(ref: AXUIElement, parent: AXUIElement?)] = []
+                for (ref, parent) in level where budget > 0 && mine > 0 {
+                    budget -= 1
+                    mine -= 1
+                    let v = AX.multi(ref, [kAXRoleAttribute, kAXChildrenAttribute])
+                    let role = AX.string(v[0]) ?? ""
+                    if role == "AXSplitter" {
+                        if let parent, !panels.contains(where: { CFEqual($0, parent) }) { panels.append(parent) }
+                        continue
+                    }
+                    if Self.leafRoles.contains(role) { continue }
+                    let kids = AX.elements(v[1])
+                    if kids.count <= 40 { next += kids.map { ($0, ref) } }
+                }
+                level = next
+                if level.isEmpty { break }
+            }
+        }
+        // 3) 칸마다 내용 상자: 칸 폭의 60% 넘고 높이의 25% 넘는, 자식이 있는 묶음 중 가장 높은 것
+        var bodies: [Element] = []
+        for panel in panels {
+            guard let pf = AX.frame(panel) else { continue }
+            var best: (ref: AXUIElement, height: CGFloat)?
+            for child in AX.elements(AX.copy(panel, kAXChildrenAttribute)) {
+                let v = AX.multi(child, [kAXRoleAttribute, kAXPositionAttribute, kAXSizeAttribute, kAXChildrenAttribute])
+                guard AX.string(v[0]) == "AXGroup", let size = AX.size(v[2]), !AX.elements(v[3]).isEmpty,
+                      size.width >= pf.width * 0.6, size.height >= pf.height * 0.25 else { continue }
+                if size.height > best?.height ?? 0 { best = (child, size.height) }
+            }
+            if let best, let e = Element.fetch(best.ref, clip: clip), e.visibleFrame.width >= 100, e.visibleFrame.height >= 60 {
+                bodies.append(e)
+            }
+        }
+        return bodies
     }
 }
 
@@ -831,7 +991,17 @@ private struct FrameKey: Hashable {
 
 /// Chromium·Electron 앱은 보조 기술이 켜졌다고 알려야 AX 트리를 만든다.
 enum AXEnabler {
+    /// 아래 상태는 라벨(axQueue)과 미리 찾기(prewarmQueue)가 함께 부르므로 잠그고 쓴다
+    private static let lock = NSLock()
     private static var enabled = Set<pid_t>()
+    /// pid 마다 Electron 앱인지. 실행 중인 번들(Discord 는 /Applications 의 것이 아니라 Application Support 아래의 것)을 본다.
+    private static var electron: [pid_t: Bool] = [:]
+    /// 웹 내용을 찾은 적이 있는 Electron 앱
+    private static var pageSeen = Set<pid_t>()
+    /// 앱마다 마지막으로 기다려도 웹 영역이 없던 창. 그 창에서는 다시 기다리지 않는다.
+    private static var noPage: [pid_t: AXUIElement] = [:]
+    /// Electron 앱마다 지난번에 찾은 창과 웹 영역. 아직 그 창에 붙어 있으면 다시 찾지 않는다(찾기 10~20ms → 확인 1~2ms).
+    private static var pages: [pid_t: (window: AXUIElement, web: AXUIElement)] = [:]
     static let chromiumBrowsers: Set<String> = [
         "com.google.Chrome", "com.google.Chrome.canary", "com.google.Chrome.beta", "com.google.Chrome.dev",
         "com.brave.Browser", "com.brave.Browser.beta", "com.brave.Browser.nightly",
@@ -842,10 +1012,18 @@ enum AXEnabler {
     /// TreeBuilder 의 직렬 큐에서만 부른다. 이번에 처음 켰으면 true.
     @discardableResult
     static func enable(app: AXUIElement, pid: pid_t, bundleID: String?) -> Bool {
-        let first = enabled.insert(pid).inserted
+        let first = locked { enabled.insert(pid).inserted }
         if let bundleID, chromiumBrowsers.contains(bundleID) {
             // 막 켠 Chrome 은 처음 켜 달라는 것을 무시하고, 다시 켜면(재시작) 꺼져 있다. 매번 보고 꺼져 있으면 다시 켠다.
             if AX.bool(AX.copy(app, "AXEnhancedUserInterface")) != true { turnOn(app) }
+            return first
+        }
+        if isElectron(pid: pid) {
+            // 앱마다 한 번만 켜 달라고 하면 웹 내용 트리가 없을 수 있다. 2026-12-07: 막 띄운 Discord 에서 처음 켜 달라고 한 뒤로
+            // 15초 동안 라벨이 창 단추·메뉴 막대·Dock 에만 떴다(띄우는 중의 요청을 무시한 것으로 본다; Chrome 처럼 한동안 쓰지
+            // 않으면 다시 끄기도 한다). 켜져 있는지는 읽을 수 없어서(AXManualAccessibility 를 읽으면 켠 뒤에도 늘 0) 매번
+            // 켜 달라고 한다(이미 켜져 있으면 아무 일 없다).
+            AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanTrue)
             return first
         }
         guard first else { return false }
@@ -861,12 +1039,88 @@ enum AXEnabler {
     /// (처음 물으면 탭·툴바만 나오고 0.1~0.5초 뒤에 페이지가 생긴다). 웹 영역이 있으면 바로 돌아온다.
     /// 브라우저가 앞으로 왔을 때(라벨을 열기 전): 접근성을 켜 두고, Chrome 과 Apple Event 연결도 미리 맺는다(ChromeJS).
     /// TreeBuilder 의 직렬 큐에서 부른다.
+    /// Electron 앱이 앞으로 왔을 때도 부른다: 꺼 둔 웹 내용 트리를 다시 만드는 동안(0.1~0.5초) 라벨을 열기 전에 켜 둔다.
     static func warmUp(pid: pid_t, bundleID: String) {
         let app = AXUIElementCreateApplication(pid)
         enable(app: app, pid: pid, bundleID: bundleID)
+        guard chromiumBrowsers.contains(bundleID) else { return }
         // 라벨을 열 때마다 페이지에도 묻는다(카드 등). 첫 Apple Event 연결이 150ms 라 미리 맺어 둔다.
         guard AX.element(AX.copy(app, kAXFocusedWindowAttribute)) != nil else { return }
         _ = ChromeJS.run(pid: pid, javascript: "0")
+    }
+
+    private static func locked<T>(_ body: () -> T) -> T {
+        lock.lock()
+        defer { lock.unlock() }
+        return body()
+    }
+
+    /// Electron 앱인지(실행 중인 번들의 Frameworks 에 Electron Framework 가 있다). pid 마다 한 번만 본다.
+    static func isElectron(pid: pid_t) -> Bool {
+        if let known = locked({ electron[pid] }) { return known }
+        let framework = NSRunningApplication(processIdentifier: pid)?.bundleURL?
+            .appendingPathComponent("Contents/Frameworks/Electron Framework.framework")
+        let yes = framework.map { FileManager.default.fileExists(atPath: $0.path) } ?? false
+        locked { electron[pid] = yes }
+        return yes
+    }
+
+    /// Electron 창에 웹 내용 트리가 없으면(꺼졌다가 방금 다시 켜 달라고 했다) 생길 때까지 잠깐(최대 0.5초) 기다린다. 있으면 바로
+    /// 돌아온다(지난번 것이 그 창에 붙어 있는지 확인 1~2ms). 기다려도 없던 창은 웹 영역이 없는 창(설정 대화상자 등)이라 보고
+    /// 다시 기다리지 않는다. 웹 내용을 한 번도 찾지 못한 앱은 그 뒤 어느 창에서도 기다리지 않는다(찾는 것은 매번 한다). findWebArea 의 캐시 대신 잠가 쓰는 pid 별 캐시(pages)를 쓴다(라벨과 미리 찾기가 다른 큐에서 함께 부른다).
+    static func waitForPage(in window: AXUIElement, app: AXUIElement, pid: pid_t) {
+        guard isElectron(pid: pid) else { return }
+        func hasPage() -> Bool {
+            if let last = locked({ pages[pid] }), CFEqual(last.window, window), stillShown(last.web, in: window) { return true }
+            guard let web = searchWebArea(window, app: app) else { return false }
+            locked { pages[pid] = (window, web) }
+            return true
+        }
+        func found() {
+            locked {
+                pageSeen.insert(pid)
+                if let w = noPage[pid], CFEqual(w, window) { noPage[pid] = nil }
+            }
+        }
+        if hasPage() { return found() }
+        let (seen, failed) = locked { (pageSeen.contains(pid), noPage[pid]) }
+        if let failed, !seen || CFEqual(failed, window) { return }
+        let start = CACurrentMediaTime()
+        func ms() -> Int { Int((CACurrentMediaTime() - start) * 1000) }
+        let name = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier ?? "?"
+        while CACurrentMediaTime() - start < 0.5 {
+            usleep(50_000)
+            if hasPage() {
+                found()
+                Log.write("Electron [\(name)]: 웹 내용 접근성 트리가 꺼져 있어 다시 켜고 \(ms())ms 기다림")
+                return
+            }
+        }
+        locked { noPage[pid] = window }
+        Log.write("Electron [\(name)]: 웹 내용 접근성 트리를 \(ms())ms 기다려도 없음 (이 창에서는 다시 기다리지 않음"
+            + (seen ? ")" : ", 웹 내용을 찾기 전에는 다른 창에서도)") + " · " + shape(of: window, app: app))
+    }
+
+    /// 웹 영역을 못 찾았을 때 로그에 남길 창 모양: 창 크기, 맨 처음 나오는 웹 영역의 깊이·자식 수, 포커스 요소(제목·값은 적지 않는다)
+    private static func shape(of window: AXUIElement, app: AXUIElement) -> String {
+        let wv = AX.multi(window, [kAXSizeAttribute, kAXChildrenAttribute])
+        let size = AX.size(wv[0]).map { "\(Int($0.width))x\(Int($0.height))" } ?? "?"
+        var stack = AX.elements(wv[1]).map { ($0, 1) }
+        var seen = 0
+        var found = "웹 영역 없음"
+        while let (ref, depth) = stack.popLast(), seen < 300 {
+            seen += 1
+            let v = AX.multi(ref, [kAXRoleAttribute, kAXChildrenAttribute, kAXSizeAttribute])
+            let kids = AX.elements(v[1])
+            if AX.string(v[0]) == "AXWebArea" {
+                let s = AX.size(v[2]).map { "\(Int($0.width))x\(Int($0.height))" } ?? "?"
+                found = "웹 영역 깊이 \(depth) \(s) 자식 \(kids.count)개"
+                break
+            }
+            if depth < 30 { stack += kids.map { ($0, depth + 1) } }
+        }
+        let focus = AX.element(AX.copy(app, kAXFocusedUIElementAttribute)).flatMap { AX.string(AX.copy($0, kAXRoleAttribute)) }
+        return "창 \(size) 자식 \(AX.elements(wv[1]).count)개, \(found) (요소 \(seen)개 봄), 포커스 \(focus ?? "없음")"
     }
 
     /// Chrome 접근성 켜기. Chrome 157 은 AXManualAccessibility 를 지원하지 않아 AXEnhancedUserInterface 로 켠다.

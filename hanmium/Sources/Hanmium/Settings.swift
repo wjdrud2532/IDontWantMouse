@@ -162,10 +162,10 @@ struct SettingsView: View {
     /// 설정 창 화면: 일반(켜기·앱별 사용·점검·설정 파일), 라벨(라벨·검색 모드), 스크롤(스크롤 모드),
     /// 키보드(규칙·단순 바꾸기·매개변수: Karabiner-Elements 와 같은 방식)
     enum Tab: String, CaseIterable {
-        case general = "일반", labels = "라벨", scroll = "스크롤"
+        case general = "일반", labels = "라벨", scroll = "스크롤", equalizer = "이퀄라이저"
         case keyRules = "키보드 규칙", keySimple = "단순 바꾸기", keyDevices = "키보드별 설정", keyParams = "키보드 매개변수"
 
-        static let hanmium: [Tab] = [.general, .labels, .scroll]
+        static let hanmium: [Tab] = [.general, .labels, .scroll, .equalizer]
         static let keyboard: [Tab] = [.keyRules, .keySimple, .keyDevices, .keyParams]
 
         var icon: String {
@@ -173,6 +173,7 @@ struct SettingsView: View {
             case .general: "gearshape"
             case .labels: "character.cursor.ibeam"
             case .scroll: "scroll"
+            case .equalizer: "waveform"
             case .keyRules: "list.bullet.rectangle"
             case .keySimple: "arrow.left.arrow.right"
             case .keyDevices: "keyboard"
@@ -225,6 +226,7 @@ struct SettingsView: View {
         case .general: Form { generalTab }.formStyle(.grouped)
         case .labels: Form { labelsTab }.formStyle(.grouped)
         case .scroll: Form { scrollTab }.formStyle(.grouped)
+        case .equalizer: EqualizerSettingsView()
         case .keyRules: KeyboardRulesView()
         case .keySimple: KeyboardSimpleView()
         case .keyDevices: KeyboardDevicesView()
@@ -313,7 +315,7 @@ struct SettingsView: View {
                 Spacer()
                 Button("기본값으로 되돌리기", action: resetToDefaults)
             }
-            note("세 탭의 설정을 모두 처음 값으로 돌립니다. 앱별 사용 목록은 그대로 둡니다.")
+            note("일반·라벨·스크롤·이퀄라이저 설정을 모두 처음 값으로 돌립니다. 앱별 사용 목록은 그대로 둡니다.")
         }
     }
 
@@ -615,6 +617,7 @@ struct SettingsView: View {
         inactiveAreaColor = ""
         inactiveLineOpacity = Config.defaultInactiveLineOpacity
         inactiveFillOpacity = Config.defaultInactiveFillOpacity
+        for key in SettingsTransfer.keys where key.hasPrefix("equalizer") { Config.defaults.removeObject(forKey: key) }
         // 앱별 사용 목록은 사용자가 고른 것이라 그대로 둔다
     }
 }

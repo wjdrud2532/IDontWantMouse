@@ -38,6 +38,9 @@ final class KeyboardTap {
             guard Config.isEnabled(kind) else { return false }
             return Config.isAllowed(KeyboardTap.shared.frontmostID)
         }
+        engine.onShiftKept = { gap in
+            Log.write(String(format: "키보드 규칙: 레이어 키를 누르고 %.0fms 만에 온 ⇧ 떼기는 무시 (그 키를 뗄 때까지 ⇧ 유지)", gap * 1000))
+        }
         NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
         ) { [weak self] note in
@@ -160,7 +163,7 @@ final class KeyboardTap {
         case .keyUp:
             outputs = engine.keyUp(code, flags: event.flags, time: time)
         case .flagsChanged:
-            outputs = engine.flagsChanged(event.flags)
+            outputs = engine.flagsChanged(event.flags, time: time)
         default:
             engine.interrupt()
             outputs = [.pass]

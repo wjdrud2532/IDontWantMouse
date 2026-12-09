@@ -239,6 +239,8 @@ enum SettingsTransfer {
         "focusMotion", "focusMotionSpeed", "borderRefraction", "slabRefraction", "slabFullRefraction", "slabBezel",
         "backgroundRefraction",
         "inactiveAreaShown", "inactiveAreaStyle", "inactiveAreaColor", "inactiveLineOpacity", "inactiveFillOpacity",
+        "equalizerEnabled", "equalizerSource", "equalizerBars", "equalizerSplit", "equalizerColor",
+        "equalizerSystemColor", "equalizerMicColor", "equalizerBassBoost", "equalizerTrebleBoost", "equalizerFPS",
     ]
 
     enum Failure: LocalizedError {

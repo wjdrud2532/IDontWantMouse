@@ -15,6 +15,9 @@ final class StatusItem: NSObject, NSMenuDelegate {
     var onOpenSettings: (() -> Void)?
 
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+    private var equalizerOverlay: EqualizerOverlay?
+    /// 이퀄라이저 자리 폭(0 이면 jk 아이콘)
+    private var placeholderWidth: CGFloat = 0
 
     override init() {
         super.init()
@@ -24,6 +27,43 @@ final class StatusItem: NSObject, NSMenuDelegate {
         item.menu = menu
         refreshButton()
     }
+
+    /// 이퀄라이저 갱신을 화면 주사율에 맞추는 데 쓸 단추
+    var button: NSView? { item.button }
+
+    /// 이퀄라이저가 켜져 있으면 jk 아이콘 대신 같은 폭의 빈 자리를 두고, 그 위에 겹친 창(EqualizerOverlay)으로 막대를 그린다.
+    /// frame 이 nil 이면 jk 아이콘으로 돌아간다. place 는 막대를 그릴 화면 자리(nil 이면 메뉴 막대가 숨어서 감춤).
+    func showEqualizer(_ frame: EqualizerBarsView.Frame?, at place: NSRect?) {
+        guard let button = item.button else { return }
+        guard let frame else {
+            equalizerOverlay?.orderOut(nil)
+            equalizerOverlay = nil
+            if placeholderWidth > 0 {
+                placeholderWidth = 0
+                button.image = Self.icon
+                item.length = NSStatusItem.squareLength
+            }
+            return
+        }
+        // 폭은 칸 수·소스 수가 바뀔 때만 바뀐다(소리에 따라 옆 아이콘이 밀리지 않게)
+        let width = EqualizerLayout.width(lanes: frame.lanes, bars: frame.bars).rounded(.up)
+        if placeholderWidth != width {
+            placeholderWidth = width
+            let blank = NSImage(size: NSSize(width: width, height: EqualizerLayout.height), flipped: false) { _ in true }
+            blank.isTemplate = true
+            blank.accessibilityDescription = "Hanmium 이퀄라이저"
+            button.image = blank
+            item.length = NSStatusItem.variableLength
+        }
+        let overlay = equalizerOverlay ?? EqualizerOverlay()
+        equalizerOverlay = overlay
+        guard let place else {
+            overlay.orderOut(nil)
+            return
+        }
+        overlay.show(frame, at: place, appearance: button.effectiveAppearance, dimmed: button.appearsDisabled)
+    }
+
 
     /// 앱 아이콘의 노란 라벨을 옮긴 "jk" 알약. 템플릿이라 메뉴 막대 색을 따르고, 글자는 알약을 뚫어서 그린다.
     private static let icon: NSImage = {
@@ -65,6 +105,8 @@ final class StatusItem: NSObject, NSMenuDelegate {
         let trusted = AXIsProcessTrusted()
         let blockedApp = frontmostOther.flatMap { Config.isAllowed($0.bundleIdentifier) ? nil : $0 }
         item.button?.appearsDisabled = !trusted || !Config.enabled || blockedApp != nil
+        equalizerOverlay?.setDimmed(item.button?.appearsDisabled ?? false)
+
         let state = !trusted ? "Hanmium: 손쉬운 사용 권한 필요"
             : !Config.enabled ? "Hanmium 일시 정지됨"
             : blockedApp.map { "Hanmium: \($0.localizedName ?? "이 앱")에서 꺼짐" } ?? "Hanmium 실행 중"
@@ -104,6 +146,18 @@ final class StatusItem: NSObject, NSMenuDelegate {
             ])
             menu.addItem(line)
         }
+        let eq = menu.addItem(withTitle: "메뉴 막대 이퀄라이저", action: #selector(toggleEqualizer), keyEquivalent: "")
+        eq.target = self
+        eq.state = Config.equalizerEnabled ? .on : .off
+        if Config.equalizerEnabled {
+            for problem in Equalizer.shared.problems {
+                let line = menu.addItem(withTitle: "⚠︎ " + problem.text + (problem.settings != nil ? " — 설정 열기" : ""),
+                                        action: problem.settings != nil ? #selector(openProblemSettings(_:)) : nil,
+                                        keyEquivalent: "")
+                line.target = self
+                line.representedObject = problem.settings
+            }
+        }
         let keyboard = KeyboardStore.shared.enabled
             ? (KeyboardTap.shared.running ? "키보드 규칙 켜짐" : "키보드 규칙: 키 입력을 받지 못함") : "키보드 규칙 꺼짐"
         menu.addItem(withTitle: keyboard, action: nil, keyEquivalent: "")
@@ -115,6 +169,12 @@ final class StatusItem: NSObject, NSMenuDelegate {
     }
 
     @objc private func openSettings() { onOpenSettings?() }
+
+    @objc private func toggleEqualizer() { Config.equalizerEnabled.toggle() }
+
+    @objc private func openProblemSettings(_ sender: NSMenuItem) {
+        if let link = sender.representedObject as? String, let url = URL(string: link) { NSWorkspace.shared.open(url) }
+    }
 
     /// 유리를 쓰는데 화면 기록 권한이 없어 굴절 대신 흐림으로 그리는 중인지
     static var glassNeedsCapture: Bool { GlassSnapshots.usesGlass && !CGPreflightScreenCaptureAccess() }

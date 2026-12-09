@@ -6,10 +6,11 @@ import QuartzCore
 /// h/j/k/l(설정 가능)·화살표: 누르고 있는 동안 부드럽게 스크롤, Shift 를 같이 누르면 빠르게(dash).
 /// 단, Shift+h·l(왼쪽·오른쪽 키)은 뒤로·앞으로(onHistory), Shift+j·k(아래·위 키)는 앞·뒤 탭(onTab).
 /// 화살표는 Shift 와 함께 그대로 빠르게.
-/// d/u: 반 페이지를 부드럽게, 누르고 있으면 빠르게 계속. gg/G: 맨 위/맨 아래.
-/// 1~9: 창이 여러 개면 그 번호의 창으로(같은 번호를 다시 누르면 그 창의 다음 영역),
-///      창이 하나면 그 번호의 스크롤 영역으로.
-/// Tab·Shift-Tab, Ctrl-N/P: 다음/이전 스크롤 영역(창을 넘나든다). Enter: 그 영역을 눌러 포커스를 옮기고 끝내기.
+/// d/u: 반 페이지 아래/위로 부드럽게, 누르고 있으면 빠르게 계속. gg/G: 맨 위/맨 아래.
+/// q·w…e 코드(QE·WE·QQE …, 화면에 표시): 창이 여러 개면 그 창으로(같은 코드를 다시 누르면 그 창의 다음 영역),
+///      창이 하나면 그 스크롤 영역으로.
+/// e·Shift-e, Tab·Shift-Tab, Ctrl-N/P: 다음/이전 스크롤 영역(창을 넘나든다). 코드를 치는 중의 e 는 코드를 끝내는 글자.
+/// Enter: 그 영역을 눌러 포커스를 옮기고 끝내기.
 /// f: 라벨 띄우기(onLabels). 그 밖의 ⌘·⌃ 단축키(탭 바꾸기 등)는 앱으로 넘긴다(onPassThrough). Esc: 끝내기.
 /// 휠 이벤트는 커서를 옮기지 않고 그 창에 직접 보낸다. 그럴 수 없는 곳에서만 커서를 영역으로 옮긴다.
 /// 페이지를 옮겨 가서 고른 영역의 AX 요소가 사라지거나 앱의 키 창이 바뀌면 onStale 로 알린다(그 자리에 새로 열어야 한다).
@@ -45,6 +46,8 @@ final class ScrollMode: Mode {
     /// 누르고 있는 키대로 화면 새로 고침마다 휠 이벤트를 보낸다
     private let driver: ScrollDriver
     private var lastG: CFTimeInterval = 0
+    /// 영역(창) 고르기 코드를 치는 중: 지금까지 친 q·w. d 를 누르면 그 코드의 영역(창)을 고른다(pickCodes).
+    private var pickTyped = ""
     private var stopped = false
     /// WezTerm 은 휠 이벤트 하나를 한 칸으로 넘기므로 픽셀을 모았다가 설정한 줄 수(15px × N)씩 보낸다(ScrollDriver)
     private let notch: CGFloat?
@@ -188,9 +191,12 @@ final class ScrollMode: Mode {
         overlay.onKeyUp = { [unowned self] event in driver.release(event.keyCode) }
         driver.onSend = { [weak self] by, before in self?.didSend(by, before: before) }
         overlay.show()
+        KeyGuard.shared.watch(overlay: overlay, pid: pid, name: bundleID ?? "?")
         // 스크롤 모드 동안 뒤 화면을 계속 받아 물방울 이동·스크롤 중에도 굴절이 바로 바뀌게 한다
         if glassLabels { GlassSnapshots.startStream(excluding: overlay.windowIDs) }
         focus(index)
+        // 다음 화면 주기를 기다리지 않고 바로 그린다
+        overlay.displayNow()
         watchStale()
         // 영역이 하나뿐이어도 배경 굴절(테두리 둘레)은 그려 두므로 새 화면으로 다시 그린다
         if glassLabels, Config.inactiveAreaShown, Config.inactiveAreaStyle == .glass,
@@ -240,6 +246,21 @@ final class ScrollMode: Mode {
         }
     }
 
+    /// 확인용(--dump 의 HANMIUM_SCROLL_PNG): 띄우지 않고 이 모드가 처음 그리는 장면(테두리·유리판·코드)을 PNG 로 남긴다.
+    /// pending: 치는 중인 코드(q·w). 커서·휠·창 올리기는 하지 않는다.
+    func renderCheck(to path: String, pending: String = "") {
+        stopped = true
+        pickTyped = pending
+        overlay.paint = { [unowned self] rect in paint(rect) }
+        motion = DropletMotion(rect: current.visibleFrame, style: Config.focusMotion, timeScale: 1)
+        overlay.saveOffscreen(to: path)
+        let codes = Self.pickCodes(count: pickCount)
+        print("코드 \(codes.count)개: " + zip(codes, Self.pickSpots(windows: windows, areas: areas)).map {
+            "\(Self.typed($0.0)) (\(Int($0.1.x)),\(Int($0.1.y)))"
+        }.joined(separator: " "))
+        overlay.close()
+    }
+
     func stop() {
         guard !stopped else { return }
         stopped = true
@@ -255,8 +276,15 @@ final class ScrollMode: Mode {
         motionTimer?.invalidate()
         glassRefresh?.cancel()
         GlassSnapshots.stopStream()
+        KeyGuard.shared.stop(overlay: overlay)
         overlay.close()
         onExit?()
+    }
+
+    /// 라벨 창을 닫은 뒤 키 포커스를 다시 쥔다(라벨에서 넘어올 때: KeyGuard)
+    func reclaimKey() {
+        guard !stopped else { return }
+        overlay.reclaimKey()
     }
 
     private var current: Element { areas[index].area }
@@ -346,32 +374,97 @@ final class ScrollMode: Mode {
             if lens > 0 { Draw.faded(lens * 0.35) { color.setFill(); NSBezierPath(ovalIn: blob).fill() } }
             Draw.box(blob, color: color, width: width, radius: max(2, Draw.blobRadius(blob, stretch: stretch, lens: lens) - 6))
         }
-        // 창이 여러 개면 숫자는 창을 고른다(지금 창이 아닌 번호는 흐리게), 하나면 영역을 고른다
-        for (i, p) in Self.numberSpots(windows: windows, areas: areas).enumerated() where rect.contains(p) {
-            Draw.numberBadge("\(i + 1)", dim: multiWindow && i != currentWindow, center: p, within: rect)
+        // 창이 여러 개면 코드는 창을 고른다(지금 창이 아닌 코드는 흐리게), 하나면 영역을 고른다.
+        // 코드를 치는 중이면 맞지 않는 코드는 흐리게, 친 글자도 흐리게.
+        let codes = Self.pickCodes(count: pickCount)
+        for (i, p) in Self.pickSpots(windows: windows, areas: areas).enumerated() where rect.contains(p) && i < codes.count {
+            let typing = !pickTyped.isEmpty
+            let matches = codes[i].hasPrefix(pickTyped)
+            Draw.numberBadge(Self.typed(codes[i]), dim: typing ? !matches : multiWindow && i != currentWindow,
+                             typedCount: typing && matches ? pickTyped.count : 0, center: p, within: rect)
         }
     }
 
-    /// 숫자 키로 고르는 곳의 번호 자리(1번부터). 창이 여러 개면 창마다 위쪽 가운데, 하나면 영역마다 왼쪽 위.
-    /// 고를 것이 하나뿐이면 비어 있다. 라벨 모드도 같은 번호를 그려서 번호로 바로 넘어온다(choose).
-    static func numberSpots(windows: [Element], areas: [(area: Element, window: Int)]) -> [CGPoint] {
+    /// 코드로 고르는 것의 수: 창이 여러 개면 창, 하나면 영역(하나뿐이면 0)
+    private var pickCount: Int { multiWindow ? windows.count : areas.count > 1 ? areas.count : 0 }
+
+    /// 영역(창) 고르기 코드: q·w 로 된 앞부분(짧은 것부터 q, w, qq, qw, wq, ww, qqq …). 누를 때는 끝에 e 를 붙인다(qe, we,
+    /// qqe …). e 로 끝내서 길이가 달라도 헷갈리지 않고, 창·영역이 많아도 모자라지 않는다(예전 숫자 1~9 대신, 2026-12-08).
+    /// 끝 글자는 처음에 d 였는데 d 는 반 페이지 아래로(u 와 짝)라서 e 로 바꿨다(2026-12-09, 사용자 요청).
+    static let codeEnd: Character = "e"
+
+    /// 화면에 보이고 치는 그대로의 코드(QE·WE …)
+    static func typed(_ code: String) -> String { (code + String(codeEnd)).uppercased() }
+
+    static func pickCodes(count: Int) -> [String] {
+        var codes: [String] = []
+        var level = [""]
+        while codes.count < count {
+            level = level.flatMap { [$0 + "q", $0 + "w"] }
+            codes += level
+        }
+        return Array(codes.prefix(count))
+    }
+
+    /// 코드를 그릴 자리(pickCodes 순서). 창이 여러 개면 창마다 위쪽 가운데, 하나면 영역마다 왼쪽 위. 고를 것이 하나뿐이면 비어 있다.
+    static func pickSpots(windows: [Element], areas: [(area: Element, window: Int)]) -> [CGPoint] {
         if windows.count > 1 {
-            return windows.prefix(9).map { CGPoint(x: $0.visibleFrame.midX, y: $0.visibleFrame.minY + 14) }
+            return windows.map { CGPoint(x: $0.visibleFrame.midX, y: $0.visibleFrame.minY + 14) }
         }
         guard areas.count > 1 else { return [] }
-        return areas.prefix(9).map { CGPoint(x: $0.area.visibleFrame.minX + 14, y: $0.area.visibleFrame.minY + 12) }
+        return areas.map { CGPoint(x: $0.area.visibleFrame.minX + 14, y: $0.area.visibleFrame.minY + 12) }
     }
 
-    /// 라벨에서 번호를 눌러 넘어왔을 때: 그 창(창이 여럿이면)이나 영역으로 옮긴다. 스크롤 모드의 숫자 키와 달리
-    /// 이미 그 창이어도 다음 영역으로 넘기지 않는다.
-    func choose(number n: Int) {
-        touched = true
-        defer { Log.write("라벨에서 \(n)번 → 영역 \(index)") }
-        if multiWindow {
-            guard n <= windows.count, currentWindow != n - 1, let i = largestArea(inWindow: n - 1) else { return }
-            focus(i)
-        } else if n <= areas.count, n - 1 != index {
-            focus(n - 1)
+    /// 영역 고르기 코드의 키. 처리했으면 true. q·w 는 코드를 잇고, 친 것이 있을 때 d 는 그 코드로 고른다(없을 때 d 는 다음 영역).
+    /// 다른 키를 누르면 치던 코드는 버리고 그 키를 그대로 처리한다. 스크롤 키로 q·w·d 를 쓰면 그쪽이 먼저다.
+    private func pickKey(_ event: NSEvent, _ c: Character?) -> Bool {
+        let codes = Self.pickCodes(count: pickCount)
+        func reset() {
+            guard !pickTyped.isEmpty else { return }
+            pickTyped = ""
+            overlay.redraw()
+        }
+        if !pickTyped.isEmpty {
+            if event.keyCode == 53 {  // Esc: 치던 코드만 버린다
+                reset()
+                return true
+            }
+            if event.keyCode == 51 {  // Backspace
+                pickTyped.removeLast()
+                overlay.redraw()
+                return true
+            }
+        }
+        guard let c, !codes.isEmpty, !Config.scrollKeys.contains(c),
+              event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty else {
+            reset()
+            return false
+        }
+        switch c {
+        case "q", "w":
+            let next = pickTyped + String(c)
+            if codes.contains(where: { $0.hasPrefix(next) }) {
+                pickTyped = next
+            } else {
+                NSSound.beep()
+                pickTyped = ""
+            }
+            overlay.redraw()
+            return true
+        case Self.codeEnd where !pickTyped.isEmpty:
+            let typed = pickTyped
+            pickTyped = ""
+            if let i = codes.firstIndex(of: typed) {
+                select(number: i + 1)
+                Log.write("영역 코드 \(Self.typed(typed)) → 영역 \(index)")
+            } else {
+                NSSound.beep()
+            }
+            overlay.redraw()
+            return true
+        default:
+            reset()
+            return false
         }
     }
 
@@ -613,6 +706,20 @@ final class ScrollMode: Mode {
         return candidates.first(where: safe)
     }
 
+    /// 라벨 모드에서 코드를 쳐서 넘어왔을 때: 그 창(창이 여럿이면)이나 영역으로 옮긴다. 스크롤 모드에서 친 코드와 달리
+    /// 이미 그 창이어도 다음 영역으로 넘기지 않는다.
+    func choose(number n: Int, code: String) {
+        touched = true
+        defer { Log.write("라벨에서 코드 \(code.uppercased()) → 영역 \(index)") }
+        if multiWindow {
+            guard n <= windows.count, currentWindow != n - 1, let i = largestArea(inWindow: n - 1) else { return }
+            focus(i)
+        } else if n <= areas.count, n - 1 != index {
+            focus(n - 1)
+        }
+    }
+
+    /// n 번째(1부터, pickCodes 순서) 창이나 영역을 고른다. 창이 여러 개면 창: 이미 그 창이면 창 안의 다음 영역으로.
     private func select(number n: Int) {
         guard multiWindow else {
             if n <= areas.count { focus(n - 1) }
@@ -649,6 +756,7 @@ final class ScrollMode: Mode {
 
     private func keyDown(_ event: NSEvent) {
         touched = true
+        if !event.isARepeat, pickKey(event, KeyTranslator.character(for: event.keyCode)) { return }
         if event.keyCode == 53 {
             stop()
             return
@@ -694,8 +802,9 @@ final class ScrollMode: Mode {
         case "n" where control: focus(index + 1)
         case "p" where control: focus(index - 1)
         case "f": onLabels?()
-        case "1"..."9":
-            if let n = Int(String(c)) { select(number: n) }
+        case Self.codeEnd:
+            // 다음·이전(Shift) 영역(Tab 과 같다). q·w 코드를 치는 중이면 pickKey 가 먼저 받아 그 코드로 고른다.
+            focus(index + (shift ? -1 : 1))
         case "d", "u":
             let sign: CGFloat = c == "d" ? 1 : -1
             driver.page(event.keyCode, by: CGVector(dx: 0, dy: sign * half),
@@ -871,7 +980,7 @@ enum ScrollCache {
         lock.unlock()
     }
 
-    /// 지금도 맞으면 돌려준다. 앱의 요소를 물어서 백그라운드에서 부른다. 1분이 지났거나, 앱의 맨 앞 창이 다르거나,
+    /// 지금도 맞으면 돌려준다. 앱의 요소를 물어서 백그라운드에서 부른다. 1분이 지났거나, 앱 창이 앞에서부터 초점 창까지 다르거나,
     /// 창 위치·크기가 바뀌었거나, 영역 요소가 사라졌으면(웹 페이지를 옮기면 새로 만든다) nil.
     static func reusable(for pid: pid_t) -> ScrollSnapshot? {
         lock.lock()
@@ -880,13 +989,15 @@ enum ScrollCache {
         guard let entry, CACurrentMediaTime() - entry.at < 60 else { return nil }
         let snap = entry.snapshot
         guard snap.windows.indices.contains(snap.focusedWindow) else { return nil }
-        // 창 배치는 창 서버 목록으로 본다(앱에 묻지 않아 빠르다). 앞에서부터 차례라 그 앱의 첫 창이 맨 앞 창이다.
+        // 창 배치는 창 서버 목록으로 본다(앱에 묻지 않아 빠르다). 찾을 때와 앞에서부터 초점 창까지 같아야 한다.
         let shown = WindowStack.current().entries.filter { $0.pid == pid }
-        guard let front = shown.first,
-              AX.windowID(snap.windows[snap.focusedWindow].ref) == front.id else { return nil }
+        guard let focusedID = AX.windowID(snap.windows[snap.focusedWindow].ref),
+              snap.sameStack(now: shown, focusedID: focusedID) else { return nil }
         for w in snap.windows {
+            // 찾을 때 창 서버 크기와 비교한다(전체 화면 Chrome 은 AX 창 틀이 페이지 부분뿐이라 창 서버 크기와 다르다)
             guard let id = AX.windowID(w.ref), let e = shown.first(where: { $0.id == id }),
-                  e.bounds.isClose(to: w.frame, tolerance: 1) else { return nil }
+                  e.bounds.isClose(to: snap.stack.first(where: { $0.id == id })?.bounds ?? w.frame, tolerance: 1)
+            else { return nil }
         }
         for a in snap.areas {
             var value: CFTypeRef?
@@ -899,6 +1010,13 @@ enum ScrollCache {
 }
 
 extension ScrollSnapshot {
+    /// 이 앱 창이 앞에서부터 초점 창까지 찾을 때와 그대로인지(창 번호·자리). 창 서버 목록끼리 비교한다.
+    func sameStack(now: [WindowStack.Entry], focusedID: CGWindowID) -> Bool {
+        guard let depth = stack.firstIndex(where: { $0.id == focusedID }), now.count > depth else { return false }
+        return zip(now.prefix(depth + 1), stack.prefix(depth + 1))
+            .allSatisfy { $0.id == $1.id && $0.bounds.isClose(to: $1.bounds, tolerance: 1) }
+    }
+
     /// 같은 창·영역 자리인지(요소는 달라도 된다). 지난 영역으로 먼저 띄운 것을 그대로 두고 요소만 바꿔 끼울지 볼 때 쓴다.
     func sameLayout(as other: ScrollSnapshot) -> Bool {
         let close = { (a: CGRect, b: CGRect) in a.isClose(to: b, tolerance: 2) }

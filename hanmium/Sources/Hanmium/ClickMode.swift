@@ -5,6 +5,7 @@ import AppKit
 /// 라벨 모드: 라벨 입력 → 왼쪽 클릭. 마지막 글자를 Shift 와 함께 → 새 탭으로 열고 그 탭으로 가서 스크롤 모드(onNewTab),
 ///           Control → 오른쪽 클릭(macOS 의 Control-클릭), Option → 더블클릭. ⌘ 단축키(⌘W 등)는 앱으로 넘긴다(onPassThrough).
 ///           Backspace 로 지우기, '/' 로 검색 전환, 'j'·'k' 로 스크롤 모드(onScroll).
+///           스크롤 영역마다 스크롤 모드와 같은 코드(QE·WE·QQE …)를 띄우고, 그 코드를 치면 그 영역을 고른 채 스크롤 모드(onScrollCode).
 /// 검색 모드: 제목·설명·값으로 찾기. Tab/↓ 다음, Shift-Tab/↑ 이전, Return 클릭
 ///           (Shift·Cmd-Return 새 탭으로 가서 스크롤 모드, Control-Return 오른쪽, Option-Return 더블클릭).
 final class ClickMode: NSObject, Mode, NSTextFieldDelegate {
@@ -13,8 +14,9 @@ final class ClickMode: NSObject, Mode, NSTextFieldDelegate {
     var onExit: (() -> Void)?
     /// 라벨 모드에서 j·k: 스크롤 모드로 바꾸고 그 키를 스크롤 모드에 넘긴다
     var onScroll: ((NSEvent) -> Void)?
-    /// 라벨 모드에서 1~9: 그 번호의 스크롤 영역(창)을 고른 채 스크롤 모드로 바꾼다
-    var onScrollNumber: ((Int) -> Void)?
+    /// 라벨 모드에서 스크롤 영역 코드(QE·WE …)를 쳤을 때: 그 번호(1부터, ScrollMode.pickCodes 순서)의 영역(창)을 고른 채
+    /// 스크롤 모드로 바꾼다. 두 번째 값은 친 코드(로그).
+    var onScrollCode: ((Int, String) -> Void)?
     /// Shift + 스크롤 키(기본 h·l): 뒤로(true)·앞으로 — 스크롤 모드와 같다
     var onHistory: ((Bool) -> Void)?
     /// Shift + 스크롤 키(기본 j·k): 앞 탭(true)·뒤 탭 — 스크롤 모드와 같다
@@ -23,8 +25,8 @@ final class ClickMode: NSObject, Mode, NSTextFieldDelegate {
     var onPassThrough: ((NSEvent) -> Void)?
     /// Shift 로 새 탭을 열었다(누른 뒤): 그 탭으로 갔으니 스크롤 모드를 연다
     var onNewTab: (() -> Void)?
-    /// 스크롤 영역 번호를 그릴 자리(ScrollMode.numberSpots). 뒤에서 스크롤 영역을 찾은 뒤에 채운다.
-    private var scrollNumbers: [CGPoint] = []
+    /// 스크롤 영역 코드(q·w 부분, 끝의 d 는 빼고)와 그릴 자리(ScrollMode.pickSpots). 뒤에서 스크롤 영역을 찾은 뒤에 채운다.
+    private var scrollCodes: [(code: String, spot: CGPoint)] = []
     /// 스크롤 모드가 뜨기를 기다리는 중: 보이지 않게 하고 키 포커스만 쥐고 있다(hideForHandoff)
     private var handingOff = false
     /// 눌러서 닫혔으면 누른 대상 (Esc 로 닫았으면 nil)
@@ -47,13 +49,13 @@ final class ClickMode: NSObject, Mode, NSTextFieldDelegate {
         self.labels = LabelMaker.make(count: targets.count, alphabet: alphabet)
         self.alphabet = Set(alphabet)
         self.kind = kind
-        self.overlay = Overlay(keyScreen: screen, fades: Config.labelAnimation)
+        self.overlay = Overlay(keyScreen: screen, fades: Config.labelAnimation, glass: Config.labelTheme.glass != nil)
     }
 
     func start() {
         overlay.paint = { [unowned self] rect in paint(rect) }
         overlay.onKeyDown = { [unowned self] event in keyDown(event) }
-        overlay.show()
+        overlay.show(drawFirst: true)
         if kind == .search { showSearchField() }
     }
 
@@ -71,18 +73,39 @@ final class ClickMode: NSObject, Mode, NSTextFieldDelegate {
         onExit?()
     }
 
-    /// 미리 찾은 스크롤 영역에 번호를 붙인다. 그 번호를 누르면 그 영역을 고른 채 스크롤 모드로 간다.
-    func showScrollNumbers(_ spots: [CGPoint]) {
-        scrollNumbers = spots
+    /// 미리 찾은 스크롤 영역에 스크롤 모드와 같은 코드를 붙인다. 그 코드를 치면 그 영역을 고른 채 스크롤 모드로 간다.
+    func showScrollCodes(_ spots: [CGPoint]) {
+        // 지난 영역으로 먼저 붙인 뒤 새로 찾은 것이 같으면 다시 그리지 않는다
+        guard spots != scrollCodes.map(\.spot) else { return }
+        scrollCodes = Array(zip(ScrollMode.pickCodes(count: spots.count), spots)).map { (code: $0.0, spot: $0.1) }
         overlay.redraw()
+    }
+
+    /// 확인용(--dump 의 HANMIUM_LABEL_PNG): 띄우지 않고 라벨과 스크롤 영역 코드를 그린 장면을 PNG 로 남긴다. typed: 친 글자.
+    func renderCheck(to path: String, codeSpots: [CGPoint], typed: String = "") {
+        stopped = true
+        self.typed = typed
+        scrollCodes = Array(zip(ScrollMode.pickCodes(count: codeSpots.count), codeSpots)).map { (code: $0.0, spot: $0.1) }
+        overlay.paint = { [unowned self] rect in paint(rect) }
+        overlay.saveOffscreen(to: path)
+        overlay.close()
+    }
+
+    /// 이 화면에 그릴 코드 배지의 글자와 처음 자리(라벨을 피해 옮기기 전)
+    private func codeBadges(in rect: CGRect) -> [(text: String, frame: CGRect)] {
+        scrollCodes.filter { rect.contains($0.spot) }.map {
+            let text = ScrollMode.typed($0.code)
+            return (text, Draw.numberBadgeFrame(text, center: $0.spot, within: rect))
+        }
     }
 
     // MARK: 그리기
 
     /// 이 화면(rect)에 그릴 라벨들의 자리. indices 는 targets 의 번호, result.frames 는 그 순서의 라벨 자리.
     /// spread 가 꺼져 있거나 붙은 라벨이 없으면 모두 대상 가운데(예전과 같은 자리)다.
-    static func placeLabels(targets: [Element], labels: [String], typed: String, numbers: [CGPoint], in rect: CGRect,
-                            spread: Bool) -> (indices: [Int], result: LabelLayout.Result) {
+    /// obstacles: 라벨을 펼칠 때 피할 자리(스크롤 영역 코드 배지)
+    static func placeLabels(targets: [Element], labels: [String], typed: String, in rect: CGRect,
+                            spread: Bool, obstacles: [CGRect] = []) -> (indices: [Int], result: LabelLayout.Result) {
         var indices: [Int] = []
         var items: [LabelLayout.Item] = []
         for (i, t) in targets.enumerated() where labels[i].hasPrefix(typed) {
@@ -94,9 +117,6 @@ final class ClickMode: NSObject, Mode, NSTextFieldDelegate {
         }
         guard spread else {
             return (indices, LabelLayout.Result(frames: items.map(\.frame), leaders: [], crowded: 0, stuck: 0))
-        }
-        let obstacles = numbers.enumerated().filter { rect.contains($0.element) }.map {
-            Draw.numberBadgeFrame("\($0.offset + 1)", center: $0.element, within: rect)
         }
         return (indices, LabelLayout.place(items, obstacles: obstacles, bounds: rect))
     }
@@ -114,21 +134,23 @@ final class ClickMode: NSObject, Mode, NSTextFieldDelegate {
     private func paint(_ rect: CGRect) {
         switch kind {
         case .labels:
-            let placed = Self.placeLabels(targets: targets, labels: labels, typed: typed, numbers: scrollNumbers,
-                                          in: rect, spread: Config.labelSpread)
+            let codes = codeBadges(in: rect)
+            let placed = Self.placeLabels(targets: targets, labels: labels, typed: typed, in: rect, spread: Config.labelSpread,
+                                          obstacles: codes.map(\.frame))
             noteSpread(placed.result)
             // 선을 먼저 그어 라벨 아래로 가게 한다
             for (_, line) in placed.result.leaders { Draw.leader(from: line.from, to: line.to) }
             for (n, i) in placed.indices.enumerated() {
                 Draw.pill(labels[i].uppercased(), typedCount: typed.count, frame: placed.result.frames[n])
             }
-            // 번호가 라벨을 덮으면 번호를 옆으로 비킨다(라벨은 먼저 떠 있어서 그대로 둔다)
-            let numbers = scrollNumbers.enumerated().filter { rect.contains($0.element) }
-            let badges = LabelLayout.placeBadges(
-                numbers.map { Draw.numberBadgeFrame("\($0.offset + 1)", center: $0.element, within: rect) },
-                avoiding: placed.result.frames, bounds: rect)
-            for (n, number) in numbers.enumerated() {
-                Draw.numberBadge("\(number.offset + 1)", frame: badges[n])
+            // 스크롤 영역 코드. 라벨을 덮으면 옆으로 비킨다(라벨은 먼저 떠 있어서 그대로 둔다). 치는 중이면 맞지 않는 코드는
+            // 흐리게, 맞는 코드는 친 글자를 흐리게(스크롤 모드와 같다).
+            let frames = LabelLayout.placeBadges(codes.map(\.frame), avoiding: placed.result.frames, bounds: rect)
+            let typedUpper = typed.uppercased()
+            for (n, badge) in codes.enumerated() {
+                let matches = badge.text.hasPrefix(typedUpper)
+                Draw.numberBadge(badge.text, dim: !typed.isEmpty && !matches,
+                                 typedCount: matches ? typed.count : 0, frame: frames[n])
             }
         case .search:
             for (n, i) in results.enumerated() {
@@ -181,14 +203,26 @@ final class ClickMode: NSObject, Mode, NSTextFieldDelegate {
                 return
             }
         }
-        if let n = c.wholeNumberValue, n >= 1, n <= scrollNumbers.count, let onScrollNumber {
-            onScrollNumber(n)
-            return
-        }
         if Config.labelToScrollKeys.contains(c), let onScroll,
            event.modifierFlags.intersection([.command, .control, .option]).isEmpty {
             onScroll(event)
             return
+        }
+        // 스크롤 영역 코드(QE·WE …): 다 치면 그 영역으로 스크롤 모드. 라벨과 겹치는 앞부분(w, ww …)은 아래 라벨 쪽에서
+        // 같이 받는다. 라벨은 코드와 헷갈리지 않게 만든다(LabelMaker.conflictsWithCode).
+        if !scrollCodes.isEmpty, let onScrollCode,
+           event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty {
+            let next = typed + String(c)
+            if let i = scrollCodes.firstIndex(where: { ScrollMode.typed($0.code).lowercased() == next }) {
+                onScrollCode(i + 1, next)
+                return
+            }
+            if scrollCodes.contains(where: { ScrollMode.typed($0.code).lowercased().hasPrefix(next) }),
+               !labels.contains(where: { $0.hasPrefix(next) }) {
+                typed = next
+                overlay.redraw()
+                return
+            }
         }
         guard alphabet.contains(c) else {
             NSSound.beep()
@@ -368,15 +402,38 @@ enum LabelMaker {
     /// Vimium 과 같은 방식으로 라벨 n 개를 만든다. 라벨이 적으면 모두 한 글자이고, 모자라면 앞 글자부터
     /// 두 글자(더 모자라면 세 글자)로 늘린다. 늘린 글자는 한 글자 라벨로 쓰지 않으므로 어느 라벨도
     /// 다른 라벨의 접두사가 아니다 — 완전히 일치하면 곧 하나뿐이다.
+    ///
+    /// 스크롤 영역 코드(q·w 로 된 앞부분 + e: QE·WE·QQE …, ScrollMode.pickCodes)와 같은 화면에서 쳐도 헷갈리지 않게,
+    /// 코드의 앞부분이 되는 라벨(w, ww …)과 코드로 시작하는 라벨(we, wea …)은 만들지 않는다. w 로 시작하는 다른 라벨(wa …)은 쓴다.
     static func make(count n: Int, alphabet: [Character]) -> [String] {
         guard n > 0, alphabet.count > 1 else { return [] }
-        var hints = [""]
+        // hints 는 라벨을 뒤집은 것(뒤에 글자를 붙여 늘린다)
+        var hints: [(hint: String, usable: Bool)] = [("", false)]
         var offset = 0
-        while hints.count - offset < n || hints.count == 1 {
-            let hint = hints[offset]
+        var usableCount = 0  // hints[offset...] 중 라벨로 쓸 수 있는 것
+        while offset < hints.count, usableCount < n || hints.count == 1 {
+            let (hint, usable) = hints[offset]
             offset += 1
-            for c in alphabet { hints.append(String(c) + hint) }
+            if usable { usableCount -= 1 }
+            for c in alphabet {
+                let next = String(c) + hint
+                let conflict = conflictsWithCode(String(next.reversed()))
+                // 코드로 시작하는 라벨은 늘려도 코드로 시작한다
+                if conflict == .startsWithCode { continue }
+                hints.append((next, conflict == nil))
+                if conflict == nil { usableCount += 1 }
+            }
         }
-        return hints[offset..<offset + n].sorted().map { String($0.reversed()) }
+        return hints[offset...].filter(\.usable).prefix(n).map(\.hint).sorted().map { String($0.reversed()) }
+    }
+
+    enum CodeConflict { case prefixOfCode, startsWithCode }
+
+    /// 라벨이 스크롤 영역 코드([qw]+e)의 앞부분이거나(빈 것 포함) 코드로 시작하는지
+    static func conflictsWithCode(_ label: String) -> CodeConflict? {
+        let head = label.prefix { $0 == "q" || $0 == "w" }
+        if head.count == label.count { return .prefixOfCode }
+        if !head.isEmpty, label.dropFirst(head.count).first == ScrollMode.codeEnd { return .startsWithCode }
+        return nil
     }
 }

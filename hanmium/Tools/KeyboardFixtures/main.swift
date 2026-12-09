@@ -241,6 +241,55 @@ do {
            [.key(123, down: true, flags: word, isRepeat: false)])
 }
 
+// 9-2. ₩ + ⇧ + Space 직후 키보드가 ⇧ 떼기를 보냄(2026-12-04 한 블루투스 키보드의 실제 기록: Space 0.03초 뒤 ⇧ 떼기, 그 뒤 h·l 에 ⇧ 없음).
+// Space 를 뗄 때까지 ⇧ 를 누른 것으로 본다. 0.15초 넘어서 뗀 ⇧, Space 를 다시 누른 뒤에는 그러지 않는다.
+do {
+    let e = makeEngine()
+    let bare = CGEventFlags(rawValue: 0x100)
+    let realL = CGEventFlags(rawValue: lshift.rawValue | 0x100)
+    let word = CGEventFlags(rawValue: arrow.rawValue | lopt.rawValue | CGEventFlags.maskShift.rawValue | 0x02 | 0x04)
+    let move = CGEventFlags(rawValue: arrow.rawValue | lopt.rawValue)
+    _ = e.keyDown(k("grave_accent_and_tilde"), flags: bare, isRepeat: false, time: 15.05)
+    _ = e.flagsChanged(realL, time: 15.09)
+    expect("₩+⇧+Space", e.keyDown(k("spacebar"), flags: realL, isRepeat: false, time: 17.19), [])
+    _ = e.flagsChanged(bare, time: 17.22)
+    expect("Space 0.03초 뒤 ⇧ 떼기가 와도 h → ⌥⇧←", e.keyDown(k("h"), flags: bare, isRepeat: false, time: 17.43),
+           [.key(123, down: true, flags: word, isRepeat: false)])
+    expect("h 꾹 → ⌥⇧← 반복", e.keyDown(k("h"), flags: bare, isRepeat: true, time: 17.9),
+           [.key(123, down: true, flags: word, isRepeat: true)])
+    _ = e.keyUp(k("h"), flags: bare, time: 17.95)
+    expect("한 번 더 h → ⌥⇧← (시험 규칙에는 h 만 있다)", e.keyDown(k("h"), flags: bare, isRepeat: false, time: 18.0),
+           [.key(123, down: true, flags: word, isRepeat: false)])
+    _ = e.keyUp(k("h"), flags: bare, time: 18.1)
+    _ = e.keyUp(k("spacebar"), flags: bare, time: 18.2)
+    _ = e.keyDown(k("spacebar"), flags: bare, isRepeat: false, time: 18.3)
+    expect("Space 를 다시 누르면 ⇧ 없이 h → ⌥←", e.keyDown(k("h"), flags: bare, isRepeat: false, time: 18.4),
+           [.key(123, down: true, flags: move, isRepeat: false)])
+    _ = e.keyUp(k("h"), flags: bare, time: 18.45)
+    _ = e.keyUp(k("spacebar"), flags: bare, time: 18.5)
+    _ = e.flagsChanged(realL, time: 19.0)
+    _ = e.keyDown(k("spacebar"), flags: realL, isRepeat: false, time: 19.1)
+    _ = e.flagsChanged(bare, time: 19.5)
+    expect("Space 0.4초 뒤에 뗀 ⇧ 는 뗀 것: h → ⌥←", e.keyDown(k("h"), flags: bare, isRepeat: false, time: 19.6),
+           [.key(123, down: true, flags: move, isRepeat: false)])
+    _ = e.keyUp(k("h"), flags: bare, time: 19.65)
+    _ = e.keyUp(k("spacebar"), flags: bare, time: 19.7)
+    _ = e.flagsChanged(realL, time: 20.0)
+    _ = e.keyDown(k("spacebar"), flags: realL, isRepeat: false, time: 20.1)
+    _ = e.flagsChanged(bare, time: 20.13)
+    _ = e.flagsChanged(realL, time: 20.5)
+    _ = e.flagsChanged(bare, time: 20.8)
+    expect("⇧ 를 다시 눌렀다 떼면 뗀 것: h → ⌥←", e.keyDown(k("h"), flags: bare, isRepeat: false, time: 20.9),
+           [.key(123, down: true, flags: move, isRepeat: false)])
+    _ = e.keyUp(k("h"), flags: bare, time: 20.95)
+    _ = e.keyUp(k("spacebar"), flags: bare, time: 21.0)
+    _ = e.keyUp(k("grave_accent_and_tilde"), flags: bare, time: 21.1)
+    _ = e.flagsChanged(realL, time: 22.0)
+    _ = e.keyDown(k("a"), flags: realL, isRepeat: false, time: 22.1)
+    _ = e.flagsChanged(bare, time: 22.12)
+    expect("₩ 없이 ⇧a 뒤 ⇧ 떼기는 그대로: b", e.keyDown(k("b"), flags: bare, isRepeat: false, time: 22.2), [.pass])
+}
+
 // 10. ⇧₩ 짧게 → ~ (⇧ 는 optional any 라 그대로)
 do {
     let e = makeEngine()

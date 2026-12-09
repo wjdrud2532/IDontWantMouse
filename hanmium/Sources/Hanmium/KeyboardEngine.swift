@@ -65,10 +65,21 @@ final class KeyboardEngine {
     private var lastFlags: CGEventFlags = []
     /// 지금 맞춰 보는 키를 누른 키보드(모르면 nil: device_if 는 안 맞고 device_unless 는 맞는다)
     private var device: KeyEventSource?
+    /// ⇧ 를 누른 채 누른 레이어 키(₩ + Space 의 Space 처럼 변수를 켜고 뗄 때 끄는 키)와 그 시각
+    private var shiftAnchor: (key: UInt16, shift: CGEventFlags, time: Double)?
+    /// 레이어 키를 누른 직후 온 ⇧ 떼기를 무시하고 그 키를 뗄 때까지 누른 것으로 보는 ⇧
+    private var keptShift: (key: UInt16, shift: CGEventFlags)?
+    /// 레이어 키를 누르고 이 시간 안에 온 ⇧ 떼기는 무시한다. 2026-12-04 한 블루투스 키보드: ₩ + ⇧ 를 누른 채 Space 를 누르면
+    /// 0.03초 뒤 키보드가 ⇧ 떼기를 보냈고, 그 뒤 h·l 에 ⇧ 가 없어 단어 선택(⌥⇧←)이 아니라 이동(⌥←)만 됐다.
+    static let shiftDropWindow = 0.15
+    /// ⇧ 떼기를 무시했을 때(레이어 키를 누른 뒤 지난 초)
+    var onShiftKept: ((Double) -> Void)?
 
     func reset() {
         active.removeAll()
         variables.removeAll()
+        shiftAnchor = nil
+        keptShift = nil
     }
 
     /// 다른 키나 마우스 버튼을 눌렀다: 누르고 있는 키들의 to_if_alone 은 이제 나가지 않는다
@@ -84,8 +95,13 @@ final class KeyboardEngine {
         self.device = device
         defer { active[physical]?.service = service }
         let code = device.flatMap { rules.deviceKeys[$0.identity]?[physical] } ?? physical
+        let flags = keptShift.map { flags.union($0.shift) } ?? flags
         for m in rules.manipulators {
             guard let strip = match(m, code: code, flags: flags) else { continue }
+            if flags.contains(.maskShift), !m.toAfterKeyUp.isEmpty, m.to.contains(where: { $0.setVariable != nil }) {
+                let shift = CGEventFlags(rawValue: flags.rawValue & (CGEventFlags.maskShift.rawValue | 0x02 | 0x04))
+                shiftAnchor = (physical, shift, time)
+            }
             return apply(m, code: code, key: physical, flags: flags, strip: strip, time: time)
         }
         // 규칙에 안 걸렸다: 키보드별로 바꾼 키면 그 키, 아니면 전체 단순 바꾸기
@@ -113,6 +129,8 @@ final class KeyboardEngine {
     }
 
     func keyUp(_ code: UInt16, flags: CGEventFlags, time: Double) -> [Output] {
+        if shiftAnchor?.key == code { shiftAnchor = nil }
+        if keptShift?.key == code { keptShift = nil }
         guard let a = active.removeValue(forKey: code) else { return [.pass] }
         if a.passthrough { return [.pass] }
         if let to = a.simpleTo {
@@ -130,10 +148,20 @@ final class KeyboardEngine {
     }
 
     /// 수정키가 바뀜(flagsChanged). 새로 누른 수정키는 다른 키를 누른 것과 같다.
-    func flagsChanged(_ flags: CGEventFlags) -> [Output] {
+    /// ⇧ 를 누른 채 레이어 키를 누르고 shiftDropWindow 안에 ⇧ 떼기가 오면, 그 키를 뗄 때까지(또는 ⇧ 를 다시 누를 때까지)
+    /// 규칙을 맞출 때 ⇧ 를 누른 것으로 본다. time 을 모르면(nil) 그러지 않는다.
+    func flagsChanged(_ flags: CGEventFlags, time: Double? = nil) -> [Output] {
         let mods: CGEventFlags = [.maskShift, .maskControl, .maskAlternate, .maskCommand, .maskSecondaryFn]
         let before = lastFlags.intersection(mods), now = flags.intersection(mods)
         if !now.subtracting(before).isEmpty { interrupt() }
+        if now.contains(.maskShift) {
+            keptShift = nil
+        } else if before.contains(.maskShift), let a = shiftAnchor, active[a.key] != nil, let time,
+                  time - a.time <= Self.shiftDropWindow {
+            keptShift = (a.key, a.shift)
+            onShiftKept?(time - a.time)
+        }
+        if !now.contains(.maskShift) { shiftAnchor = nil }
         lastFlags = flags
         return [.pass]
     }

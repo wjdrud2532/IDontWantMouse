@@ -29,6 +29,8 @@ cat > "$APP/Contents/Info.plist" <<'EOF'
     <key>LSMinimumSystemVersion</key><string>13.0</string>
     <key>LSUIElement</key><true/>
     <key>NSAppleEventsUsageDescription</key><string>Chrome 이 페이지 요소 위치를 잘못 줄 때 페이지에 직접 물어 라벨을 붙입니다.</string>
+    <key>NSAudioCaptureUsageDescription</key><string>메뉴 막대 이퀄라이저가 지금 나는 소리를 대역별 막대로 보입니다. 소리는 저장하지 않습니다.</string>
+    <key>NSMicrophoneUsageDescription</key><string>메뉴 막대 이퀄라이저가 마이크 소리를 대역별 막대로 보입니다. 소리는 저장하지 않습니다.</string>
 </dict>
 </plist>
 EOF

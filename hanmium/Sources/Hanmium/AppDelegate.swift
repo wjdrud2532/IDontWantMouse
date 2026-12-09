@@ -24,13 +24,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var replacing = false
     private var reopenWork: DispatchWorkItem?
     /// 띄우려고 찾는 중에 그만두면 늘려서, 늦게 도착한 결과를 버린다
-    private var openToken = 0
+    private var openToken = 0 { didSet { liveToken.set(openToken) } }
+    /// openToken 을 다른 스레드에서 볼 때(지난 라벨의 미리 찾기를 시작하기 전에 그만두려고)
+    private let liveToken = TokenBox()
     /// 지난 영역(ScrollCache)으로 먼저 띄운 스크롤 모드와 그 영역. 새로 찾은 결과가 오면 그대로 둘지 바꿀지 정한다.
     private var provisional: (mode: ScrollMode, snapshot: ScrollSnapshot)?
     /// 라벨 모드가 떠 있는 동안 뒤에서 미리 찾아 둔 스크롤 영역(라벨에서 j 로 바로 띄우려고).
     /// token 은 그 라벨 모드를 연 openToken, windowID 는 찾을 때 그 앱의 맨 앞 창.
     private var prewarmed: (token: Int, windowID: CGWindowID?, snapshot: ScrollSnapshot)?
     private let prewarmQueue = DispatchQueue(label: "Hanmium.prewarm", qos: .userInitiated)
+    /// 마지막 미리 찾기: 시작한 때, 끝났으면 걸린 시간과 찾은 영역 수. 라벨에서 j 를 눌렀는데 쓸 것이 없을 때 까닭을 남긴다.
+    private var prewarmRun: (token: Int, began: CFTimeInterval, ms: Int?, areas: Int?)?
+    /// 라벨 단축키를 누른 때(openToken 별). 영역 코드가 늦게 붙으면 로그에 남긴다(applyPrewarm).
+    private var labelsOpenedAt: (token: Int, at: CFTimeInterval, coded: Bool)?
     /// 미리 찾은 영역이 없을 때 j·k 로 넘어가는 동안, 스크롤 모드가 뜰 때까지 숨겨 두고 키 포커스를 쥐고 있는 라벨 모드
     private var handoff: ClickMode?
     /// 라벨에서 스크롤 모드로 넘어간 j·k. 스크롤 모드가 뜰 때 아직 누르고 있으면 이어서 스크롤하고(continued), 이미 뗐으면
@@ -85,6 +91,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let status = StatusItem()
         status.onOpenSettings = { [weak self] in self?.settings.show() }
         statusItem = status
+        // 메뉴 막대 이퀄라이저: 켜져 있으면 jk 아이콘 자리에 막대를 그린다
+        let equalizer = Equalizer.shared
+        equalizer.view = status.button
+        equalizer.onFrame = { [weak status] frame, place in status?.showEqualizer(frame, at: place) }
+        equalizer.start()
         // 키보드 규칙(Karabiner 형식): {"hanmium": …} 는 단축키처럼 모드를 연다
         KeyboardTap.shared.onHanmium = { [weak self] action in
             self?.toggle(action == "search" ? .search : action == "scroll" ? .scroll : .labels)
@@ -99,11 +110,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
         ) { [weak self] note in
             guard let self else { return }
-            // 크로미엄 브라우저가 앞으로 오면 라벨을 열기 전에 접근성 켜기·Chrome 과의 첫 연결을 미리 해 둔다(처음 열 때 100ms)
+            // 크로미엄 브라우저가 앞으로 오면 라벨을 열기 전에 접근성 켜기·Chrome 과의 첫 연결을 미리 해 둔다(처음 열 때 100ms).
+            // Electron 앱(Discord 등)은 꺼 둔 웹 내용 트리를 다시 켜 둔다: 다시 만드는 데 0.1~0.5초라 라벨을 열 때 켜면 기다린다.
             if let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
-               let id = app.bundleIdentifier, AXEnabler.chromiumBrowsers.contains(id) {
+               let id = app.bundleIdentifier {
                 let pid = app.processIdentifier
-                axQueue.async { AXEnabler.warmUp(pid: pid, bundleID: id) }
+                axQueue.async {
+                    if AXEnabler.chromiumBrowsers.contains(id) || AXEnabler.isElectron(pid: pid) {
+                        AXEnabler.warmUp(pid: pid, bundleID: id)
+                    }
+                }
             }
             guard frontmostBlocked != blockedActive else { return }
             reloadHotkeys()
@@ -243,7 +259,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         guard let front = NSWorkspace.shared.frontmostApplication else { return }
         heldKey = held.map { ($0, false) }
-        if kind == .labels { Timing.begin("라벨 모드 [\(front.localizedName ?? "?")]") }
+        if kind == .labels {
+            Timing.begin("라벨 모드 [\(front.localizedName ?? "?")]")
+            labelsOpenedAt = (openToken + 1, CACurrentMediaTime(), false)
+        }
         if kind == .scroll && timed { Timing.begin("스크롤 모드 [\(front.localizedName ?? "?")]") }
         // 라벨을 찾는 동안 유리 라벨이 굴절시킬 화면을 찍어둔다 (오버레이가 뜨기 전).
         // 라벨에서 바로 넘어갈 때는 라벨이 아직 떠 있어서 찍지 않고, 라벨을 열 때 찍은 것을 그대로 쓴다.
@@ -308,7 +327,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     guard token == self.openToken else { return }
                     self.presentClick(kind, snapshot)
                     ExtrasCache.refreshIfStale()
-                    if let scrollBuilder, self.currentKind == .labels { self.prewarmScroll(scrollBuilder, token: token) }
+                }
+                // 라벨을 띄우는 동안 곧바로 스크롤 영역을 찾는다. 라벨이 다 뜬 뒤에 시작하면 그 사이(20~90ms)만큼 코드가 늦고,
+                // 라벨 창이 키 포커스를 가져가 앱이 바쁠 때 묻게 된다. 라벨 찾기가 끝난 뒤라 라벨을 늦추지 않는다(같은 앱에
+                // 묻는 AX 는 줄을 서서, 동시에 찾으면 라벨이 3~12ms 늦었다). WezTerm 패널은 라벨을 찾을 때 받은 것을 같이 쓴다.
+                if let scrollBuilder {
+                    scrollBuilder.wezPrefetch = builder.wezPrefetch
+                    self.prewarmScroll(scrollBuilder, token: token, pid: pid)
                 }
             }
         }
@@ -330,6 +355,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 // 스크롤 창이 먼저 떠서 키 포커스를 넘겨받은 뒤 라벨 창을 닫는다
                 open(.scroll, timed: false, ready: ready, held: event)
                 replace(mode)
+                handedOff()
             } else {
                 // 찾는 동안 라벨은 숨기고 키 포커스는 쥐고 있다가, 스크롤 모드가 뜨면 닫는다(presentScroll)
                 mode.hideForHandoff()
@@ -338,13 +364,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 if !building { endHandoff() }  // 열지 못했다
             }
         }
-        mode.onScrollNumber = { [weak self, weak mode] n in
-            // 번호는 미리 찾은 영역이 있을 때만 그려지므로 그것으로 띄우고, 그 번호로 옮긴다
+        mode.onScrollCode = { [weak self, weak mode] n, code in
+            // 코드는 미리 찾은 영역이 있을 때만 그려지므로 그것으로 띄우고, 그 영역으로 옮긴다
             guard let self, let mode, let ready = readyScroll() else { return NSSound.beep() }
-            Timing.begin("스크롤 모드 [\(NSWorkspace.shared.frontmostApplication?.localizedName ?? "?")] (라벨에서 \(n)번)")
+            Timing.begin("스크롤 모드 [\(NSWorkspace.shared.frontmostApplication?.localizedName ?? "?")] (라벨에서 코드 \(code.uppercased()))")
             open(.scroll, timed: false, ready: ready)
-            (current as? ScrollMode)?.choose(number: n)
+            (current as? ScrollMode)?.choose(number: n, code: code)
             replace(mode)
+            handedOff()
         }
         // Shift + h·l·j·k: 스크롤 모드처럼 뒤로·앞으로, 앞·뒤 탭. 바뀐 화면에 라벨을 다시 띄운다.
         mode.onHistory = { [weak self] back in self?.goHistory(back: back, then: .labels) }
@@ -372,22 +399,62 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Timing.detail("창 띄움")
     }
 
-    /// 라벨이 뜬 뒤 뒤에서 스크롤 영역을 미리 찾아 둔다. 라벨에서 j 를 누를 때 찾으면 느리다: 라벨 창을 닫으면 키 포커스가
-    /// 앱으로 돌아갔다가 곧 스크롤 창으로 다시 오는데, 그 사이 앱이 포커스를 받고 잃느라 바빠서 묻는 것마다 늦게 답한다
-    /// (WezTerm 은 Claude Code 같은 프로그램이 다시 그려서 0.3~1.5초). 미리 찾아 두면 스크롤 창을 먼저 띄운 뒤
-    /// 라벨 창을 닫아서 키 포커스가 앱으로 돌아가지도 않는다.
-    private func prewarmScroll(_ builder: TreeBuilder, token: Int) {
+    /// 라벨을 찾은 바로 뒤(axQueue 에서) 스크롤 영역을 미리 찾아 둔다. 영역마다 코드를 붙여 라벨에서 바로 고르게 하고,
+    /// 라벨에서 j 를 누르면 이것으로 스크롤 모드를 바로 띄운다. 라벨에서 j 를 누를 때 찾으면 느리다: 라벨 창을 닫으면 키
+    /// 포커스가 앱으로 돌아갔다가 곧 스크롤 창으로 다시 오는데, 그 사이 앱이 포커스를 받고 잃느라 바빠서 묻는 것마다 늦게
+    /// 답한다(WezTerm 은 Claude Code 같은 프로그램이 다시 그려서 0.3~1.5초).
+    /// 지난 영역(ScrollCache)이 아직 맞으면 그것으로 코드를 먼저 붙이고(2~3ms), 새로 찾은 것이 오면 바꾼다.
+    private func prewarmScroll(_ builder: TreeBuilder, token: Int, pid: pid_t) {
+        let began = CACurrentMediaTime()
+        // 라벨을 띄우는 메인 작업(presentClick)보다 먼저 들어가지 않는다: 둘 다 메인 큐에 차례로 넣는다
+        DispatchQueue.main.async {
+            if token == self.openToken { self.prewarmRun = (token, began, nil, nil) }
+        }
         prewarmQueue.async {
+            // 그사이 다른 것을 열었으면(라벨을 빨리 다시 열거나 닫음) 지난 라벨의 것은 찾지 않는다
+            guard self.liveToken.value == token else { return }
+            let windowID = { (s: ScrollSnapshot) in
+                s.windows.indices.contains(s.focusedWindow) ? AX.windowID(s.windows[s.focusedWindow].ref) : nil
+            }
+            if let cached = ScrollCache.reusable(for: pid) {
+                let id = windowID(cached)
+                DispatchQueue.main.async { self.applyPrewarm(cached, windowID: id, token: token, fresh: false) }
+            }
             let snapshot = builder.scrollSnapshot()
-            let windowID = snapshot.windows.indices.contains(snapshot.focusedWindow)
-                ? AX.windowID(snapshot.windows[snapshot.focusedWindow].ref) : nil
+            let id = windowID(snapshot)
             ScrollCache.store(snapshot)
+            let ms = Int((CACurrentMediaTime() - began) * 1000)
             DispatchQueue.main.async {
-                guard token == self.openToken, self.currentKind == .labels, !snapshot.areas.isEmpty else { return }
-                self.prewarmed = (token, windowID, snapshot)
-                // 스크롤 영역에 번호를 붙여 라벨에서 바로 고르게 한다(스크롤 모드의 숫자와 같은 번호)
-                (self.current as? ClickMode)?.showScrollNumbers(
-                    ScrollMode.numberSpots(windows: snapshot.windows, areas: snapshot.areas))
+                if self.prewarmRun?.token == token { self.prewarmRun = (token, began, ms, snapshot.areas.count) }
+                // 보통 20~50ms. 앱이 바쁘면 늦어서(포커스가 오갈 때 WezTerm 245ms) 늦을 때만 남긴다.
+                if ms >= 100, token == self.openToken {
+                    Log.write("스크롤 영역 미리 찾기 \(ms)ms [\(snapshot.bundleID ?? "?")] (영역 \(snapshot.areas.count)개)")
+                }
+                self.applyPrewarm(snapshot, windowID: id, token: token, fresh: true)
+            }
+        }
+    }
+
+    /// 미리 찾은 스크롤 영역을 라벨 모드에 붙인다. fresh: 새로 찾은 것(아니면 지난 영역).
+    private func applyPrewarm(_ snapshot: ScrollSnapshot, windowID: CGWindowID?, token: Int, fresh: Bool) {
+        guard token == openToken, currentKind == .labels else { return }
+        guard !snapshot.areas.isEmpty else {
+            // 지난 영역으로 붙인 코드가 있는데 새로 찾으니 영역이 없으면 지운다
+            if fresh, prewarmed?.token == token {
+                prewarmed = nil
+                (current as? ClickMode)?.showScrollCodes([])
+            }
+            return
+        }
+        prewarmed = (token, windowID, snapshot)
+        // 스크롤 영역에 스크롤 모드와 같은 코드를 붙여 라벨에서 바로 고르게 한다
+        (current as? ClickMode)?.showScrollCodes(ScrollMode.pickSpots(windows: snapshot.windows, areas: snapshot.areas))
+        // 처음 붙인 때가 단축키부터 150ms 를 넘으면 남긴다(보통 라벨 뒤 몇 ms)
+        if let opened = labelsOpenedAt, opened.token == token, !opened.coded {
+            labelsOpenedAt?.coded = true
+            let ms = Int((CACurrentMediaTime() - opened.at) * 1000)
+            if ms >= 150 {
+                Log.write("라벨 모드 영역 코드 늦음: 단축키부터 \(ms)ms [\(snapshot.bundleID ?? "?")] (\(fresh ? "새로 찾음" : "지난 영역"))")
             }
         }
     }
@@ -397,14 +464,42 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let mode = handoff else { return }
         handoff = nil
         replace(mode)
+        handedOff()
     }
 
-    /// 미리 찾아 둔 스크롤 영역을 지금 쓸 수 있는지: 떠 있는 라벨 모드에서 찾은 것이고, 그 앱의 맨 앞 창이 그대로다.
+    /// 라벨 창을 닫고 스크롤 모드로 넘어간 뒤: 스크롤 모드가 키 포커스를 쥐고 있게 한다. 키를 쥔 라벨 창을 닫으면 키 포커스가
+    /// 앱으로 돌아갈 수 있다(2026-12-09: 라벨에서 코드로 연 스크롤 모드에서 가끔 j·k 가 안 먹음, KeyGuard).
+    private func handedOff() {
+        guard let mode = current as? ScrollMode else { return }
+        KeyGuard.shared.noteHandoff()
+        mode.reclaimKey()
+    }
+
+    /// 미리 찾아 둔 스크롤 영역을 지금 쓸 수 있는지: 떠 있는 라벨 모드에서 찾은 것이고, 그 앱 창이 앞에서부터 초점 창까지
+    /// 찾을 때와 그대로다.
     /// 앱에 묻지 않고 창 서버 목록만 본다. 영역 요소가 바뀌었으면 뒤에서 새로 찾은 결과로 바꾼다(open).
     private func readyScroll() -> ScrollSnapshot? {
-        guard let p = prewarmed, p.token == openToken, let id = p.windowID,
-              WindowStack.current().entries.first(where: { $0.pid == p.snapshot.pid })?.id == id else { return nil }
+        guard let p = prewarmed, p.token == openToken, let id = p.windowID else {
+            Log.write("미리 찾은 스크롤 영역 없음: \(prewarmNote())")
+            return nil
+        }
+        let shown = WindowStack.current().entries.filter { $0.pid == p.snapshot.pid }
+        guard p.snapshot.sameStack(now: shown, focusedID: id) else {
+            Log.write("미리 찾은 스크롤 영역 못 씀 [\(p.snapshot.bundleID ?? "?")]: 창 배치가 찾을 때와 다름 "
+                + "(찾을 때 \(p.snapshot.stack.map(\.id)) → 지금 \(shown.map(\.id)), 초점 창 \(id))")
+            return nil
+        }
         return p.snapshot
+    }
+
+    /// 미리 찾은 영역을 쓸 수 없는 까닭(로그)
+    private func prewarmNote() -> String {
+        guard let run = prewarmRun, run.token == openToken else { return "미리 찾기를 시작하지 않음" }
+        let since = Int((CACurrentMediaTime() - run.began) * 1000)
+        guard let ms = run.ms else { return "미리 찾는 중 (시작한 지 \(since)ms)" }
+        if run.areas == 0 { return "미리 찾았지만 스크롤 영역이 없음 (\(ms)ms)" }
+        if let p = prewarmed, p.windowID == nil { return "초점 창 번호를 얻지 못함" }
+        return "미리 찾기는 \(ms)ms 에 끝남 (영역 \(run.areas ?? 0)개)"
     }
 
     /// cached: 지난 영역(ScrollCache)으로 먼저 띄우는 것
@@ -690,12 +785,24 @@ enum Dump {
         AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), 1.0)
         let name = running.localizedName ?? running.bundleIdentifier ?? "?"
 
+        // HANMIUM_TREE=정규식: 창 구조(역할·자리·DOM 클래스·자식이 상자 밖으로 넘치는지)만 출력하고 끝낸다. 글·제목은 적지 않는다.
+        // 스크롤 영역을 못 찾는 웹 앱 화면을 볼 때 쓴다. 빈 값이면 스크롤·대화상자 관련 이름만, '*' 이면 작은 것까지 모두.
+        if let pattern = ProcessInfo.processInfo.environment["HANMIUM_TREE"] {
+            printTree(app: AXUIElementCreateApplication(running.processIdentifier),
+                      pattern: pattern.isEmpty ? "scroll|dialog|modal|overlay|popover|side|question" : pattern)
+            return
+        }
         let builder = TreeBuilder.forFrontmost(running)
         let t0 = CACurrentMediaTime()
         let click = builder.clickSnapshot()
         let ms = Int((CACurrentMediaTime() - t0) * 1000)
+        // 실제로 라벨을 다시 열 때처럼 한 번 더 찾아 본다(첫 번째는 이 프로세스의 첫 연결·캐시 채우기가 들어 있다)
+        let t1 = CACurrentMediaTime()
+        let again = TreeBuilder.forFrontmost(running).clickSnapshot()
+        let againMs = Int((CACurrentMediaTime() - t1) * 1000)
         let labels = LabelMaker.make(count: click.elements.count, alphabet: Config.labelAlphabet)
-        print("[\(name)] 클릭 대상 \(click.elements.count)개 · AX 노드 \(builder.visited)개 · \(ms)ms")
+        print("[\(name)] 클릭 대상 \(click.elements.count)개 · AX 노드 \(builder.visited)개 · \(ms)ms"
+            + " (다시 찾기 \(again.elements.count)개 \(againMs)ms)")
         for (label, e) in zip(labels, click.elements) {
             let f = e.visibleFrame
             let role = e.role.padding(toLength: 16, withPad: " ", startingAt: 0)
@@ -705,9 +812,9 @@ enum Dump {
         for (n, screen) in NSScreen.screens.enumerated() {
             let rect = Screens.axFrame(screen)
             // 처음 한 번은 글꼴·설정을 읽느라 느리다(앱에서는 띄울 때 이미 읽혀 있다): 두 번째 것을 잰다
-            _ = ClickMode.placeLabels(targets: click.elements, labels: labels, typed: "", numbers: [], in: rect, spread: true)
+            _ = ClickMode.placeLabels(targets: click.elements, labels: labels, typed: "", in: rect, spread: true)
             let t1 = CACurrentMediaTime()
-            let placed = ClickMode.placeLabels(targets: click.elements, labels: labels, typed: "", numbers: [], in: rect,
+            let placed = ClickMode.placeLabels(targets: click.elements, labels: labels, typed: "", in: rect,
                                                spread: true)
             let layoutMs = (CACurrentMediaTime() - t1) * 1000
             guard !placed.indices.isEmpty else { continue }
@@ -732,6 +839,61 @@ enum Dump {
                 print("      \(area.role) (\(Int(a.minX)),\(Int(a.minY)) \(Int(a.width))x\(Int(a.height)))\(focus)")
             }
         }
+        // HANMIUM_SCROLL_PNG=경로: 스크롤 모드가 처음 그리는 장면을 띄우지 않고 PNG 로(유리는 가짜 화면). HANMIUM_SCROLL_TYPED=q 등.
+        // HANMIUM_LABEL_PNG=경로: 라벨 모드(라벨 + 스크롤 영역 코드)를 같은 식으로. HANMIUM_LABEL_TYPED=w 등.
+        let env = ProcessInfo.processInfo.environment
+        let screen = NSScreen.screens.first { s in scroll.areas.first.map { Screens.axFrame(s).intersects($0.area.visibleFrame) } ?? false }
+            ?? NSScreen.main ?? NSScreen.screens[0]
+        if let path = env["HANMIUM_SCROLL_PNG"], !scroll.areas.isEmpty {
+            ScrollMode(snapshot: scroll, screen: screen).renderCheck(to: path, pending: env["HANMIUM_SCROLL_TYPED"] ?? "")
+        }
+        if let path = env["HANMIUM_LABEL_PNG"] {
+            let spots = ScrollMode.pickSpots(windows: scroll.windows, areas: scroll.areas)
+            ClickMode(targets: click.elements, kind: .labels, screen: screen)
+                .renderCheck(to: path, codeSpots: spots, typed: env["HANMIUM_LABEL_TYPED"] ?? "")
+            print("코드 \(spots.count)개: " + ScrollMode.pickCodes(count: spots.count).map(ScrollMode.typed).joined(separator: " "))
+        }
+    }
+
+    private static func printTree(app: AXUIElement, pattern: String) {
+        let windows = AX.elements(AX.copy(app, kAXWindowsAttribute))
+        func fmt(_ r: CGRect) -> String { "(\(Int(r.minX)),\(Int(r.minY)) \(Int(r.width))x\(Int(r.height)))" }
+        var seen = 0
+        func visit(_ e: AXUIElement, _ depth: Int) {
+            guard depth < 120, seen < 60000 else { return }
+            seen += 1
+            let v = AX.multi(e, [kAXRoleAttribute, kAXSubroleAttribute, kAXPositionAttribute, kAXSizeAttribute,
+                                 "AXDOMClassList", kAXChildrenAttribute])
+            let role = AX.string(v[0]) ?? "?", sub = AX.string(v[1]) ?? ""
+            let r = AX.point(v[2]).flatMap { o in AX.size(v[3]).map { CGRect(origin: o, size: $0) } } ?? .zero
+            let classes = ((v[4] as? [String]) ?? []).joined(separator: " ")
+            let kids = AX.elements(v[5])
+            let marked = pattern == "*" || role == "AXScrollArea" || role == "AXWebArea" || role == "AXSheet" || sub.contains("Dialog")
+                || classes.range(of: pattern, options: [.regularExpression, .caseInsensitive]) != nil
+            if marked, pattern == "*" || (r.width >= 60 && r.height >= 40) {
+                var over = 0
+                for c in kids.prefix(6) + kids.suffix(6) {
+                    let cv = AX.multi(c, [kAXPositionAttribute, kAXSizeAttribute])
+                    if let o = AX.point(cv[0]), let s = AX.size(cv[1]), s.height >= 8,
+                       o.y + s.height / 2 < r.minY || o.y + s.height / 2 > r.maxY { over += 1 }
+                }
+                print(String(repeating: " ", count: min(depth, 40)) + "\(depth) \(role)\(sub.isEmpty ? "" : "/" + sub) \(fmt(r))"
+                      + " 자식 \(kids.count) 넘침 \(over) [\(classes.prefix(200))]")
+                if ProcessInfo.processInfo.environment["HANMIUM_TREE_ATTRS"] != nil {
+                    var names: CFArray?
+                    AXUIElementCopyAttributeNames(e, &names)
+                    var actions: CFArray?
+                    AXUIElementCopyActionNames(e, &actions)
+                    print(String(repeating: " ", count: min(depth, 40)) + "   속성 \((names as? [String]) ?? []) 동작 \((actions as? [String]) ?? [])")
+                }
+            }
+            for c in kids { visit(c, depth + 1) }
+        }
+        for (i, w) in windows.enumerated() {
+            print("── 창 \(i + 1) \(AX.frame(w).map(fmt) ?? "?")")
+            visit(w, 0)
+        }
+        print("본 요소 \(seen)개")
     }
 }
 
@@ -765,5 +927,23 @@ enum Timing {
         mark(name)
         Log.write("\(title): " + marks.joined(separator: " · "))
         start = nil
+    }
+}
+
+/// 다른 스레드에서 읽는 정수 하나(AppDelegate.openToken)
+final class TokenBox {
+    private let lock = NSLock()
+    private var stored = 0
+
+    var value: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return stored
+    }
+
+    func set(_ value: Int) {
+        lock.lock()
+        stored = value
+        lock.unlock()
     }
 }

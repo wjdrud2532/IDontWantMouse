@@ -140,7 +140,7 @@ CLI="/Library/Application Support/org.pqrs/Karabiner-Elements/bin/karabiner_cli"
 
 ## Hanmium (맥 — Homerow 를 대신하는 직접 만든 앱)
 Homerow 를 참고해 Swift 로 다시 만든 메뉴 막대 앱. 2026-11-04 에 Homerow 를 지우고 이걸로 바꿨다.
-단축키는 Homerow 그대로: `⌥Space` 라벨 클릭, `⌥/` 검색, `⇧⌘J` 스크롤(숫자·Tab 으로 분할 창 고르기, Enter 로 그 창 클릭).
+단축키는 Homerow 그대로: `⌥Space` 라벨 클릭, `⌥/` 검색, `⇧⌘J` 스크롤(`q`·`w`…`e` 코드(QE·WE·QQE …, 라벨 모드에도 붙음)나 `e`·`Shift-e`·Tab 으로 분할 창 고르기, `d`/`u` 반 페이지, Enter 로 그 창 클릭).
 - **빌드·실행**: `cd hanmium && ./build.sh && open -n build/Hanmium.app`. 키체인에 "Hanmium Local Code Signing"
   인증서가 있으면 그걸로 서명해서 다시 빌드해도 손쉬운 사용 권한이 유지된다(없으면 임시 서명이라 빌드마다 다시 허용).
 - **권한**: 손쉬운 사용(필수), 화면 기록(유리 라벨 굴절 — 없으면 흐림으로 그림).

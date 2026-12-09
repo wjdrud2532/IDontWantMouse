@@ -157,6 +157,8 @@ func optSpace() throws { try mod(58, OPT); try tap(49, OPT); try mod(58, []) }
 func shifted(_ code: UInt16) throws { try mod(56, SHIFT); try tap(code, SHIFT); try mod(56, []) }
 let CMD = CGEventFlags(rawValue: CGEventFlags.maskCommand.rawValue | 0x08)
 func commanded(_ code: UInt16) throws { try mod(55, CMD); try tap(code, CMD); try mod(55, []) }
+let CTRL = CGEventFlags(rawValue: CGEventFlags.maskControl.rawValue | 0x01)
+func controlled(_ code: UInt16) throws { try mod(59, CTRL); try tap(code, CTRL); try mod(59, []) }
 func optSlash() throws { try mod(58, OPT); try tap(44, OPT); try mod(58, []) }
 /// 실제 키보드처럼 누르고 있는 동안 반복 입력을 보낸다
 func hold(_ code: UInt16, _ s: Double) throws {
@@ -219,10 +221,10 @@ let plan = [
     "스크롤 모드 Shift+G → 맨 아래",
     "스크롤 모드 gg → 맨 위",
     "스크롤 모드 f → 라벨",
-    "라벨에서 2 → 영역으로 스크롤 모드",
+    "스크롤 모드 WE → 둘째 영역",
     "스크롤 모드에서 ⌥Space → 모두 닫힘",
-    "라벨에서 1 → 영역으로 스크롤 모드",
-    "번호 1·2 가 서로 다른 영역",
+    "스크롤 모드 QE → 첫째 영역",
+    "코드 WE·QE 가 서로 다른 영역",
     "스크롤 모드에서 Tab → 모두 닫힘",
     "라벨에서 k 짧게 → 스크롤 모드 + 위로 조금",
     "Esc → 닫힘",
@@ -234,6 +236,11 @@ let plan = [
     "라벨 모드 ⌘W → 앱으로 넘기고 라벨 닫힘",
     "검색 ⇧Return → 새 탭(⌘⇧-클릭) 뒤 스크롤 모드",
     "라벨에서 누른 j 를 다시 연 스크롤 모드가 또 쓰지 않음",
+    "스크롤 모드 d → 지금 영역 반 페이지 아래",
+    "스크롤 모드 e → 다음 영역",
+    "라벨 모드 WE → 스크롤 모드 둘째 영역",
+    "라벨 코드 → 스크롤 모드 j 를 8번 되풀이: 매번 스크롤됨",
+    "스크롤 모드 Shift+e → 이전 영역",
 ]
 var pass = 0, fail = 0, skipped = 0
 func showProgress(_ text: String) {
@@ -273,7 +280,7 @@ func closeAll() {
 // MARK: 시험
 
 let J: UInt16 = 38, K: UInt16 = 40, H: UInt16 = 4, L: UInt16 = 37, F: UInt16 = 3, G: UInt16 = 5, TAB: UInt16 = 48
-let digit: [Int: UInt16] = [1: 18, 2: 19]
+let Q: UInt16 = 12, W: UInt16 = 13, E: UInt16 = 14, D: UInt16 = 2, N: UInt16 = 45, ESC: UInt16 = 53
 let labelLog = "라벨 모드 [", scrollLog = "스크롤 모드 열림 [", closeLog = "스크롤 모드 닫힘"
 
 func run() throws {
@@ -333,36 +340,121 @@ func run() throws {
     try tap(F)
     check("스크롤 모드 f → 라벨", waitLog(labelLog, after: n), "")
 
-    // 8~9. 라벨의 영역 번호 2 → 그 영역에서 스크롤 모드, 다시 열어 1 → 다른 영역
+    // 8~9. 스크롤 모드의 영역 코드(q·w 를 치고 e 로 고른다): f 로 띄운 라벨에서 Esc 로 스크롤 모드로 돌아가 WE → 둘째 영역,
+    //      모두 닫고 라벨에서 j 로 스크롤 모드를 다시 열어 QE → 첫째 영역
     var moved: [String] = []
-    for (i, number) in [2, 1].enumerated() {
-        if i > 0 {
+    for (i, code) in [(W, "WE", plan[9]), (Q, "QE", plan[11])].enumerated() {
+        n = logCount(scrollLog)
+        if i == 0 {
+            try tap(ESC)  // 스크롤 흐름 중 라벨의 Esc → 스크롤 모드로 돌아감
+        } else {
             begin(plan[10])
             try optSpace()  // 스크롤 모드에서 라벨 단축키 → 모두 닫힘
             check("스크롤 모드에서 ⌥Space → 모두 닫힘", waitOverlays({ $0 == 0 }), "")
-            n = logCount(labelLog)
+            let l = logCount(labelLog)
             try optSpace()
-            _ = waitLog(labelLog, after: n)
+            _ = waitLog(labelLog, after: l)
             wait(0.2)
+            n = logCount(scrollLog)
+            try tap(J)  // 라벨에서 j 짧게 → 스크롤 모드(조금 움직인 것은 아래에서 되돌린다)
         }
-        begin("라벨에서 \(number) → 영역으로 스크롤 모드")
-        resetTops()
-        // ScrollMode.choose 의 줄만 센다("스크롤 모드 [앱] (라벨에서 2번)" 같은 시간 기록 줄과 헷갈리지 않게)
-        let chooseLog = "라벨에서 \(number)번 → 영역"
-        let c = logCount(chooseLog)
-        try tap(digit[number]!)
-        let chose = waitLog(chooseLog, after: c)
+        _ = waitLog(scrollLog, after: n)
         wait(0.3)
+        begin(code.2)
+        // ScrollMode.pickKey 의 줄만 센다
+        let codeLog = "영역 코드 \(code.1) → 영역"
+        let c = logCount(codeLog)
+        try tap(code.0)
+        try tap(E)
+        let chose = waitLog(codeLog, after: c)
+        wait(0.3)
+        resetTops()
+        wait(0.1)
         try hold(J, 0.5)
         wait(0.3)
         t = tops()
         let area = t.a > 50 && t.b == 0 ? "a" : t.b > 50 && t.a == 0 ? "b" : "?"
         moved.append(area)
-        check("라벨에서 \(number) → 영역으로 스크롤 모드", chose && area != "?",
-              "\(chose ? lastLog(chooseLog).components(separatedBy: "Z ").last ?? "" : "번호를 골랐다는 로그 없음"), 움직인 영역 \(area) (a \(t.a) b \(t.b))")
+        check(code.2, chose && area != "?",
+              "\(chose ? lastLog(codeLog).components(separatedBy: "Z ").last ?? "" : "코드로 골랐다는 로그 없음"), 움직인 영역 \(area) (a \(t.a) b \(t.b))")
     }
     begin(plan[12])
-    check("번호 1·2 가 서로 다른 영역", moved.count == 2 && moved[0] != moved[1] && !moved.contains("?"), "\(moved)")
+    check("코드 WE·QE 가 서로 다른 영역", moved.count == 2 && moved[0] != moved[1] && !moved.contains("?"), "\(moved)")
+
+    // d 는 반 페이지 아래(u 와 짝), 코드를 치는 중이 아닐 때 e·Shift+e 는 다음·이전 영역(영역이 둘이라 처음 영역으로 돌아온다)
+    func movedArea() throws -> String {
+        wait(0.3)
+        resetTops()
+        wait(0.1)
+        try hold(J, 0.5)
+        wait(0.3)
+        t = tops()
+        return t.a > 50 && t.b == 0 ? "a" : t.b > 50 && t.a == 0 ? "b" : "?"
+    }
+    begin(plan[24])
+    wait(0.3)
+    resetTops()
+    wait(0.1)
+    try tap(D)
+    wait(0.5)
+    t = tops()
+    let paged = t.a > 100 && t.b == 0 ? "a" : t.b > 100 && t.a == 0 ? "b" : "?"
+    check(plan[24], paged != "?" && paged == moved.last, "QE 영역 \(moved.last ?? "?") 에서 d 뒤 움직인 영역 \(paged) (a \(t.a) b \(t.b))")
+    begin(plan[25])
+    try tap(E)
+    let next = try movedArea()
+    check(plan[25], next != "?" && next != moved.last, "QE 영역 \(moved.last ?? "?") → e 뒤 \(next) (a \(t.a) b \(t.b))")
+    begin(plan[28])
+    try shifted(E)
+    let previous = try movedArea()
+    check(plan[28], previous != "?" && previous == moved.last, "e 영역 \(next) → Shift+e 뒤 \(previous) (a \(t.a) b \(t.b))")
+
+    // 라벨 모드에도 스크롤 영역 코드가 붙는다: 라벨에서 WE 를 치면 그 영역을 고른 채 스크롤 모드
+    begin(plan[26])
+    try optSpace()  // 스크롤 모드에서 라벨 단축키 → 모두 닫힘
+    _ = waitOverlays({ $0 == 0 })
+    n = logCount(labelLog)
+    try optSpace()
+    _ = waitLog(labelLog, after: n)
+    wait(0.6)  // 뒤에서 스크롤 영역을 찾아 코드를 붙일 때까지
+    let labelCode = "라벨에서 코드 WE → 영역"
+    let lc = logCount(labelCode)
+    try tap(W)
+    try tap(E)
+    let viaLabel = waitLog(labelCode, after: lc)
+    let fromLabel = try movedArea()
+    check(plan[26], viaLabel && fromLabel == moved.first,
+          "\(viaLabel ? lastLog(labelCode).components(separatedBy: "Z ").last ?? "" : "라벨에서 코드로 골랐다는 로그 없음"), 움직인 영역 \(fromLabel) (WE 영역 \(moved.first ?? "?"))")
+
+    // 2026-12-09 사용자 보고: 라벨에서 코드로 연 스크롤 모드에서 가끔 j·k 가 전혀 안 먹었다. 여러 번 되풀이해 매번 스크롤되는지,
+    // 키가 앱·닫힌 라벨 창으로 가서 KeyGuard 가 되찾은 적이 있는지(로그) 본다.
+    begin(plan[27])
+    let leakLog = "스크롤 모드 키가 "
+    let leaksBefore = logCount(leakLog)
+    var misses: [String] = []
+    for round in 0..<8 {
+        try optSpace()  // 스크롤 모드에서 라벨 단축키 → 모두 닫힘
+        _ = waitOverlays({ $0 == 0 })
+        n = logCount(labelLog)
+        try optSpace()
+        _ = waitLog(labelLog, after: n)
+        wait(0.6)
+        let code = round % 2 == 0 ? (W, "WE") : (Q, "QE")
+        let log = "라벨에서 코드 \(code.1) → 영역"
+        let before = logCount(log)
+        try tap(code.0)
+        try tap(E)
+        guard waitLog(log, after: before) else { misses.append("\(round + 1)번째 \(code.1): 스크롤 모드로 넘어간 로그 없음"); continue }
+        // 넘어간 바로 뒤에 누른다(라벨 창이 닫히는 사이)
+        resetTops()
+        try hold(J, 0.4)
+        wait(0.3)
+        t = tops()
+        if t.a <= 50 && t.b <= 50 { misses.append("\(round + 1)번째 \(code.1): 안 움직임 (a \(t.a) b \(t.b))") }
+    }
+    let leaks = logCount(leakLog) - leaksBefore
+    check(plan[27], misses.isEmpty, (misses.isEmpty ? "8번 모두 스크롤됨" : misses.joined(separator: ", "))
+          + " · 키가 새서 되찾은 횟수 \(leaks)\(leaks > 0 ? " (" + (lastLog(leakLog).components(separatedBy: "Z ").last ?? "") + ")" : "")")
 
     // 10. 키보드 규칙이 켜져 있으면 Tab(→ 라벨 단축키) 으로 스크롤 모드 닫기
     begin(plan[13])

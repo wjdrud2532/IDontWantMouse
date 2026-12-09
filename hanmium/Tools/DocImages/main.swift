@@ -178,9 +178,9 @@ do {
                            edge: Draw.glassAreaEdge(p, color: color, fillOpacity: 0.12))
         }
         Draw.glassRing(panes[selected], color: color, band: Draw.ringBand(3))
-        for (i, p) in panes.enumerated() {
-            Draw.pill("\(i + 1)", typedCount: i == selected ? 0 : 1, center: CGPoint(x: p.minX + 14, y: p.minY + 12),
-                      within: CGRect(origin: .zero, size: size))
+        for (code, p) in zip(ScrollMode.pickCodes(count: panes.count), panes) {
+            Draw.numberBadge(ScrollMode.typed(code), center: CGPoint(x: p.minX + 14, y: p.minY + 12),
+                             within: CGRect(origin: .zero, size: size))
         }
         Draw.glassSource = nil
     }
@@ -366,12 +366,12 @@ func slackScene(_ t: Double) -> (SlackState, SlackMode, String, String) {
     st.channelsOffset = 110 * ramp(7.0, 8.2) - 110 * ramp(8.4, 8.7)
     switch t {
     case ..<1.0: return (st, .none, "", "Slack — 채널 목록 · 메시지 · 스레드, 스크롤 영역이 세 곳")
-    case ..<2.0: return (st, .scroll(1), "⇧⌘J", "스크롤 모드 — 영역마다 번호, 메시지(2)에서 시작")
+    case ..<2.0: return (st, .scroll(1), "⇧⌘J", "스크롤 모드 — 영역마다 코드, 메시지(WE)에서 시작")
     case ..<3.45: return (st, .scroll(1), "j", "누르는 동안 부드럽게 아래로")
     case ..<4.2: return (st, .scroll(1), "d", "반 페이지 아래로")
-    case ..<5.0: return (st, .scroll(2), "3", "스레드로 옮기기")
+    case ..<5.0: return (st, .scroll(2), "qqe", "코드로 스레드(QQE)에 옮기기")
     case ..<6.3: return (st, .scroll(2), "j", "스레드 아래로")
-    case ..<7.0: return (st, .scroll(0), "1", "채널 목록으로 옮기기")
+    case ..<7.0: return (st, .scroll(0), "qe", "코드로 채널 목록(QE)에 옮기기")
     case ..<8.3: return (st, .scroll(0), "j", "채널 목록 아래로")
     case ..<9.1: return (st, .scroll(0), "gg", "맨 위로")
     case ..<9.7: return (st, .none, "Esc", "스크롤 모드 닫기")
@@ -432,9 +432,9 @@ final class SlackClip {
                                    edge: Draw.glassAreaEdge(a, color: color, fillOpacity: 0.12))
                 }
                 Draw.glassRing(screen.areas[selected], color: color, band: Draw.ringBand(3))
-                for (i, a) in screen.areas.enumerated() {
-                    Draw.pill("\(i + 1)", typedCount: i == selected ? 0 : 1, center: CGPoint(x: a.minX + 14, y: a.minY + 12),
-                              within: CGRect(origin: .zero, size: size))
+                for (code, a) in zip(ScrollMode.pickCodes(count: screen.areas.count), screen.areas) {
+                    Draw.numberBadge(ScrollMode.typed(code), center: CGPoint(x: a.minX + 14, y: a.minY + 12),
+                                     within: CGRect(origin: .zero, size: size))
                 }
             case .labels(let typed):
                 drawLabels(screen, size: size, typed: typed)
